@@ -294,7 +294,7 @@ class BalanceEnv(gym.Env):
             com_offset > 0.05
             or foot_up < np.cos(np.deg2rad(80.0))
             or upper_height <= 0.05
-            or travel_distance > 0.1
+            or travel_distance > 0.03
         )       
 
         truncated = bool(
