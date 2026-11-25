@@ -1,0 +1,129 @@
+"""Rank saved PPO checkpoints by mean episode length on fixed evaluation seeds."""
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
+from pathlib import Path
+from statistics import mean
+
+import torch
+from stable_baselines3 import PPO
+
+from balance_env import BalanceEnv
+
+
+class ModelSpecificationMismatch(ValueError):
+    pass
+
+
+def evaluate_checkpoint(path, seeds):
+    model = PPO.load(path, device="cpu")
+    env = BalanceEnv()
+    lengths = []
+    rewards = []
+    completions = 0
+    try:
+        for label, model_space, env_space in (
+            ("observation", model.observation_space, env.observation_space),
+            ("action", model.action_space, env.action_space),
+        ):
+            if model_space.shape != env_space.shape:
+                raise ModelSpecificationMismatch(
+                    f"Model specification mismatch for {path}. "
+                    f"Model {label} shape: {model_space.shape}. "
+                    f"Current environment {label} shape: {env_space.shape}."
+                )
+        for seed in seeds:
+            obs, _ = env.reset(seed=seed)
+            total_reward = 0.0
+            for step in range(1, env.max_steps + 1):
+                action, _ = model.predict(obs, deterministic=True)
+                obs, reward, terminated, truncated, _ = env.step(action)
+                total_reward += reward
+                if terminated or truncated:
+                    completions += int(truncated and not terminated)
+                    break
+            lengths.append(step)
+            rewards.append(total_reward)
+    finally:
+        env.close()
+
+    return (
+        path,
+        mean(lengths),
+        completions,
+        mean(rewards),
+        sum(length > 1600 for length in lengths),
+    )
+
+
+def limit_worker_threads():
+    torch.set_num_threads(1)
+
+
+def rank(pool, paths, seeds):
+    results = []
+    for index, result in enumerate(pool.map(evaluate_checkpoint, paths, repeat(seeds)), 1):
+        results.append(result)
+        if index % 50 == 0 or index == len(paths):
+            print(f"  Evaluated {index}/{len(paths)}", flush=True)
+
+    return sorted(results, key=lambda row: (-row[1], -row[2], -row[3], str(row[0])))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, default=Path("checkpoints"))
+    parser.add_argument("--pattern", default="*.zip", help="Glob relative to the directory")
+    parser.add_argument("--top", type=int, default=10, help="Number of results to display")
+    parser.add_argument(
+        "--shortlist", type=int, default=40,
+        help="Candidates retained after screening (0 evaluates every model on the final seeds)",
+    )
+    parser.add_argument("--screen-episodes", type=int, default=4)
+    parser.add_argument("--episodes", type=int, default=90)
+    parser.add_argument("--seed", type=int, default=200, help="First final evaluation seed")
+    parser.add_argument("--workers", type=int, default=4)
+    args = parser.parse_args()
+    if min(args.top, args.screen_episodes, args.episodes, args.workers) < 1:
+        parser.error("--top, --screen-episodes, --episodes and --workers must be positive")
+    if args.shortlist != 0 and args.shortlist < args.top:
+        parser.error("--shortlist must be 0 or at least --top")
+    if args.seed < args.screen_episodes:
+        parser.error("--seed must be at least --screen-episodes")
+
+    paths = sorted(path for path in args.directory.glob(args.pattern) if path.is_file())
+    if not paths:
+        parser.error(f"No checkpoints match {args.pattern!r} in {args.directory}")
+    if not Path("balance.xml").is_file():
+        parser.error("Run from the project directory containing balance.xml")
+
+    print(f"Found {len(paths)} checkpoints.", flush=True)
+    with ProcessPoolExecutor(
+        max_workers=min(args.workers, len(paths)), initializer=limit_worker_threads
+    ) as pool:
+        if args.shortlist and len(paths) > args.shortlist:
+            first_seed = args.seed - args.screen_episodes
+            print(f"Screening with seeds {first_seed}–{args.seed - 1}.", flush=True)
+            screened = rank(pool, paths, range(first_seed, args.seed))
+            paths = [row[0] for row in screened[:args.shortlist]]
+        print(
+            f"Final evaluation of {len(paths)} checkpoints with seeds "
+            f"{args.seed}–{args.seed + args.episodes - 1}.",
+            flush=True,
+        )
+        results = rank(pool, paths, range(args.seed, args.seed + args.episodes))
+
+    print(f"{'Rank':>4}  {'Mean steps':>10}  {'>1600':>9}  {'Finished':>9}  {'Mean reward':>11}  Checkpoint")
+    for index, (path, length, full, reward, over1600) in enumerate(results[:args.top], 1):
+        print(
+            f"{index:>4}  {length:>10.1f}  {f'{over1600}/{args.episodes}':>9}  "
+            f"{f'{full}/{args.episodes}':>9}  {reward:>11.2f}  {path}"
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ModelSpecificationMismatch as exc:
+        raise SystemExit(f"Error: {exc}") from None

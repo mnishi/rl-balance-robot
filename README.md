@@ -2,7 +2,7 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Status:** Experimental research project. Consistent long-duration balancing has not yet been demonstrated. The simulation has not been validated against physical hardware.
+> **Status:** The best model evaluated so far is the 91×91×91 PPO policy saved at 11,900,384 training steps and distributed as `balance_ppo.zip`. Across 90 deterministic evaluation episodes in MuJoCo (seeds 200–289), it averaged **1,950.9 of 2,000 steps** and reached the **20-second time limit in 81 of 90 episodes**. The previous best 128×128 model averaged 1,813.8 steps and reached the limit in 76 of 90 episodes on the same seeds. Validation on physical hardware remains pending.
 
 ## Robot and Simulation
 
@@ -108,7 +108,7 @@ Example setup on Linux:
 python3 -m venv venv
 source venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install mujoco gymnasium stable-baselines3 numpy pandas matplotlib
+python -m pip install mujoco gymnasium stable-baselines3 numpy pandas matplotlib tensorboard
 ```
 
 The interactive MuJoCo viewer requires a working graphics/OpenGL environment.
@@ -140,6 +140,34 @@ python train.py 500000
 `train.py` loads `balance_ppo.zip` if it exists, otherwise creates a new PPO model. When loading an existing model, it uses `reset_num_timesteps=False` to preserve the cumulative training-step counter. It saves the updated model to `balance_ppo.zip` after training. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
 
 **Do not reuse an old policy without considering environment changes.** Changing the action scale from ±45° to ±80°, or changing the termination conditions, changes the learning problem even if observation and action dimensions remain the same. Keep earlier model files for comparison when starting a fresh experiment.
+
+### Compare two and three hidden layers
+
+```bash
+python train.py 26706080 --hidden-size 128 --hidden-layers 3 --seed 42
+```
+
+This trains a 128×128×128 policy and value network. The final model is
+`balance_ppo_128x128x128.zip`, periodic checkpoints use the
+`checkpoints/balance_ppo_128x128x128_` prefix, and TensorBoard uses
+`logs/balance_ppo_128x128x128_1/` for the first run. Run `tensorboard --logdir logs`
+to view it alongside the existing 128×128 run in `logs/balance_ppo_128x128_1/`.
+
+With `--hidden-size 128 --hidden-layers 2`, the corresponding prefix is
+`balance_ppo_128x128`. If its final ZIP is absent, training resumes from
+`balance_ppo_128.zip` when available and saves subsequent output under the new
+prefix. The existing comparison checkpoint is
+`checkpoints/balance_ppo_128x128_26706080_steps.zip`.
+
+To train the tapered 129×86×62 architecture with the same 34,307 parameters
+as 128×128:
+
+```bash
+python train.py 26706080 --net-arch 129 86 62 --seed 42
+```
+
+The model, checkpoints, and TensorBoard runs use the prefix
+`balance_ppo_129x86x62`.
 
 ### Run staged training
 
@@ -178,6 +206,21 @@ python evaluate.py balance_ppo.zip --episodes 100
 
 Evaluation uses deterministic policy actions in the current workflow and writes per-step results to `evaluation.csv`. Summary statistics include average, maximum, and minimum survival duration, plus the number of episodes that complete 2,000 steps.
 
+### Rank saved checkpoints
+
+`rank_checkpoints.py` compares PPO checkpoints in `checkpoints/` using
+deterministic actions and shared evaluation seeds. To compare checkpoints for
+the 91×91×91 architecture:
+
+```bash
+python rank_checkpoints.py --pattern 'balance_ppo_91x91x91_*_steps.zip'
+```
+
+By default, when more than 40 checkpoints match, the script screens them on
+four seeds and reevaluates the top 40 on seeds 200–289. It ranks models by mean
+episode length and reports the number of episodes that reached 2,000 steps.
+Use `--shortlist 0` to evaluate every matching checkpoint on the final seeds.
+
 ### View the robot in MuJoCo
 
 ```bash
@@ -209,6 +252,7 @@ The **1-DOF plotting script** should display available CSV measurements such as 
 ├── train.py                # PPO training and continuation
 ├── train_loop.sh           # Staged training toward cumulative targets
 ├── evaluate.py             # Numerical evaluation and CSV export
+├── rank_checkpoints.py     # Checkpoint ranking on shared evaluation seeds
 ├── evaluate_viewer.py      # Interactive MuJoCo visualization
 ├── plot_evaluation.py      # Evaluation plots
 ├── test_env.py             # Basic environment test
@@ -223,14 +267,8 @@ Generated models, backups, CSV files, logs, and plots are created as needed and 
 
 ## Current Limitations and Future Work
 
-- Improve consistency of long-duration balancing, not just transient survival.
-- Investigate policy saturation at extreme roll position targets.
-- Check whether adding joint velocity, base orientation, and base angular velocity improves observability.
-- Use actual MuJoCo ground contacts rather than a fixed geometric contact-point approximation where appropriate.
-- Monitor cylinder lift-off and horizontal translation during evaluation.
-- Compare 45° and 80° action ranges using separate training runs.
+- Evaluate how COM acceleration, roll angular acceleration, and roll angular velocity affect balancing performance when added to the observation vector alongside the existing roll joint angle.
 - Validate the simulation's actuator response, control interval, and sensor assumptions before deploying to hardware.
-- Compare PPO control with a conventional controller under the same initial conditions.
 
 ## Notes
 
