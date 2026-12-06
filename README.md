@@ -2,8 +2,6 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Status:** The best model evaluated so far is the 91×91×91 PPO policy saved at 11,900,384 training steps and distributed as `balance_ppo.zip`. Across 90 deterministic evaluation episodes in MuJoCo (seeds 200–289), it averaged **1,950.9 of 2,000 steps** and reached the **20-second time limit in 81 of 90 episodes**. The previous best 128×128 model averaged 1,813.8 steps and reached the limit in 76 of 90 episodes on the same seeds. Validation on physical hardware remains pending.
-
 ## Robot and Simulation
 
 The MuJoCo model is defined in `balance.xml` and includes:
@@ -32,7 +30,7 @@ The policy receives a **3-dimensional** observation vector:
 | Roll joint angle | 1 | Relative angle of the actuated roll joint, in radians |
 | **Total** | **3** | |
 
-The observation does **not** currently include global robot displacement, roll joint velocity, or the base's absolute orientation. These omissions may limit the policy's ability to infer the full physical state.
+The available observation fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below.
 
 ### Action Space
 
@@ -66,10 +64,15 @@ The total angular momentum `H` about the estimated contact point includes both e
 R_momentum = 1 / (1 + (abs(H_x) / 0.001)^2)
 ```
 
-The combined per-step reward is:
+The change in the absolute COM Y offset adds a reward for movement toward the
+contact point and a penalty for movement away from it. The first control step
+uses the reset offset as its reference. The current COM progress weight is 100,
+and its normalization scale defaults to 0.05 m. The scale can be set with
+`--com-progress-scale`. The combined per-step reward is:
 
 ```text
-R = R_torque * R_momentum
+R_com_progress = R_torque^2 * 100 * clip((abs(cp_prev) - abs(cp_now)) / com_progress_scale, -1, 1)
+R = max(0, R_torque * R_momentum + R_com_progress)
 ```
 
 The contact point is currently **approximated** as a point one cylinder radius (0.02 m) below the `ball` body origin. This is not a measured MuJoCo contact location; it may become inaccurate when the cylinder tilts, moves, or leaves the ground.
@@ -87,7 +90,7 @@ The current environment terminates an episode when **any** of the following cond
 | Height of the `upper_body` body origin above the world ground plane | **0.05 m** (5 cm) or lower |
 | Horizontal displacement of the `ball` body origin from its position at reset | Greater than **0.03 m** (3 cm), measured in world XY |
 
-The last condition is part of the intended latest environment update; verify that it is present in your local `balance_env.py`. It requires storing the initial XY position during `reset()` and comparing it with the current XY position in `step()`.
+The horizontal movement condition compares the ball body's current world XY position with its position at reset.
 
 The height condition uses the **body origin**, not necessarily the upper mass's center or its lowest surface. The movement condition terminates an episode; it does not physically constrain the robot to remain stationary.
 
@@ -137,27 +140,71 @@ Or specify the additional training steps:
 python train.py 500000
 ```
 
-`train.py` loads `balance_ppo.zip` if it exists, otherwise creates a new PPO model. When loading an existing model, it uses `reset_num_timesteps=False` to preserve the cumulative training-step counter. It saves the updated model to `balance_ppo.zip` after training. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
+`train.py` resumes the matching model if it exists or creates a new PPO model. With the default options it saves to `balance_ppo_cp_cv_rp_cps0p05.zip`. Resuming preserves the cumulative training-step counter. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
 
 **Do not reuse an old policy without considering environment changes.** Changing the action scale from ±45° to ±80°, or changing the termination conditions, changes the learning problem even if observation and action dimensions remain the same. Keep earlier model files for comparison when starting a fresh experiment.
 
-### Compare two and three hidden layers
+Use `--initial-roll-range RAD` to sample the initial roll angle uniformly
+from `-RAD` to `+RAD` on each training reset. The training default is `0.01` radians.
+Use `0` to fix the initial roll angle at zero. With two values, such as
+`--initial-roll-range 0.08 0.15`, the magnitude is uniform between the two
+bounds and the sign is chosen with equal probability on each reset. Equal
+bounds set a fixed magnitude with a random sign.
+
+Use `--ent-coef COEF` to set the PPO entropy coefficient. New models default
+to `0`. Resuming uses the saved coefficient unless this option is supplied.
+The coefficient stays fixed during a training invocation; changing it on resume
+overrides the saved value for the continued run. It controls policy entropy
+pressure and does not directly set the policy's action standard deviation.
+
+Use `--com-progress-scale METERS` to set the COM distance change that saturates
+the progress reward. It must be positive and finite; the default is `0.05` m.
+The scale is encoded in model, log, and checkpoint names. The default `0.05`
+uses the `cps0p05` suffix; `--com-progress-scale 0.025` uses `cps0p025`.
+Different scale values therefore use separate model files and can be trained
+at the same time. Evaluation and checkpoint ranking restore the saved scale.
 
 ```bash
-python train.py 26706080 --hidden-size 128 --hidden-layers 3 --seed 42
+python train.py 5000000 --net-arch 128 128 --observation cp cv rp --com-progress-scale 0.025 --seed 42
+```
+
+After each PPO policy update, training evaluates the updated policy
+deterministically on four fixed seeds (196–199 by default). Checkpoints are
+ranked by mean episode length, number of completed episodes, and mean reward;
+only the top 100 are retained for each run. Set `--top-checkpoints` to change
+the limit, or `--checkpoint-eval-episodes` and `--checkpoint-eval-seed` to
+change the evaluation seed range. This lightweight selection is for retaining
+candidates; use `rank_checkpoints.py` for the larger final comparison.
+
+`--resume-from MODEL.zip` branches from the specified PPO model or checkpoint
+and preserves its cumulative timestep count. The branch writes selected
+checkpoints and TensorBoard events to a branch-specific run folder, and saves
+its final model to a separate branch-named ZIP in the project directory. It
+leaves the normal model ZIP unchanged. Pass matching `--observation`,
+`--com-progress-scale`, and training environment settings for the source
+checkpoint.
+
+For example, branch from a selected checkpoint and continue training:
+
+```bash
+python train.py 200000 --resume-from /path/to/checkpoint.zip --net-arch 128 128 --observation cp cv rp --com-progress-scale 0.025 --initial-roll-range 0.05 0.08 --seed 42
+```
+
+### Choose the hidden layers
+
+`--net-arch WIDTH [WIDTH ...]` takes one positive width per hidden layer,
+in order from input to output. The policy and value networks use the same widths.
+Omit the option to use PPO's default architecture. With standard observations,
+the prefix for `--net-arch 128 128` is `balance_ppo_128x128_cp_cv_rp_cps0p05`.
+
+```bash
+python train.py 26706080 --net-arch 128 128 128 --seed 42
 ```
 
 This trains a 128×128×128 policy and value network. The final model is
-`balance_ppo_128x128x128.zip`, periodic checkpoints use the
-`checkpoints/balance_ppo_128x128x128_` prefix, and TensorBoard uses
-`logs/balance_ppo_128x128x128_1/` for the first run. Run `tensorboard --logdir logs`
-to view it alongside the existing 128×128 run in `logs/balance_ppo_128x128_1/`.
-
-With `--hidden-size 128 --hidden-layers 2`, the corresponding prefix is
-`balance_ppo_128x128`. If its final ZIP is absent, training resumes from
-`balance_ppo_128.zip` when available and saves subsequent output under the new
-prefix. The existing comparison checkpoint is
-`checkpoints/balance_ppo_128x128_26706080_steps.zip`.
+`balance_ppo_128x128x128_cp_cv_rp_cps0p05.zip`, selected checkpoints use the
+`checkpoints/balance_ppo_128x128x128_cp_cv_rp_cps0p05_` prefix, and TensorBoard
+uses `logs/balance_ppo_128x128x128_cp_cv_rp_cps0p05_1/` for the first run.
 
 To train the tapered 129×86×62 architecture with the same 34,307 parameters
 as 128×128:
@@ -167,24 +214,30 @@ python train.py 26706080 --net-arch 129 86 62 --seed 42
 ```
 
 The model, checkpoints, and TensorBoard runs use the prefix
-`balance_ppo_129x86x62`.
+`balance_ppo_129x86x62_cp_cv_rp_cps0p05`.
 
-### Run staged training
+### Choose the observations
+
+Use `--observation FIELD [FIELD ...]` to select the policy inputs in order.
+The default is `cp cv rp`. Available fields are COM Y offset (`cp`), its
+velocity (`cv`) and acceleration (`ca`), and roll joint angle (`rp`),
+angular velocity (`rv`) and angular acceleration (`ra`).
 
 ```bash
-bash train_loop.sh
+python train.py 1000000 --net-arch 91 91 91 --observation cp ca rp --seed 42
+python evaluate.py balance_ppo_91x91x91_cp_ca_rp_cps0p05.zip
+python evaluate.py --zero cp ca rp
 ```
 
-The updated training-loop workflow is intended to:
+Model evaluation uses the saved observation order. Use `--zero` followed
+by observation fields to evaluate with zero actions and no model.
 
-1. Read the cumulative `num_timesteps` from an existing `balance_ppo.zip`, or start at zero if no model exists.
-2. Train toward the next **1-million-step boundary** below 10 million cumulative steps.
-3. Train toward the next **10-million-step boundary** at or above 10 million cumulative steps.
-4. Save model backups in `models/` and continue toward a configurable final target (100 million steps in the current script).
-
-Use the **revised** `train_loop.sh` that does not delete the model at startup. An older version of this script explicitly removes `balance_ppo.zip` and the `models/` directory; do not use that version when you want to resume training.
-
-The current `train.py` also has a `CheckpointCallback` configured to save periodic checkpoints in `checkpoints/`. This is separate from the backups created by the training loop.
+The current `train.py` writes its top-ranked update snapshots under
+`checkpoints/<TensorBoard run name>/`. Each run retains at most 100 selected
+snapshots by default. Its `training.jsonl` records each invocation's starting
+step, entropy coefficient, COM progress scale, retention and evaluation
+settings, source model when branching, and initial roll bounds. The final
+model ZIP is saved separately from these snapshots.
 
 ### Evaluate a trained model
 
@@ -201,10 +254,18 @@ python evaluate.py --episodes 100
 Or explicitly name the model:
 
 ```bash
-python evaluate.py balance_ppo.zip --episodes 100
+python evaluate.py balance_ppo_cp_cv_rp_cps0p05.zip --episodes 100
 ```
 
-Evaluation uses deterministic policy actions in the current workflow and writes per-step results to `evaluation.csv`. Summary statistics include average, maximum, and minimum survival duration, plus the number of episodes that complete 2,000 steps.
+Evaluation uses deterministic policy actions and saves per-step results to
+`evaluation_<model name>.csv` unless overridden with `--csv`. Every CSV
+includes COM Y offset and roll angle, along with their velocities and
+accelerations. Use `--seed 200 --episodes 90` to match the default final
+evaluation seeds in the checkpoint ranking. Summary statistics include average,
+maximum, and minimum survival duration and the number of completed episodes.
+Add `--stochastic` to sample actions from the trained policy. With `--seed`,
+the initial state and action samples can be reproduced. The default CSV for
+this mode is `evaluation_<model name>_stochastic.csv`.
 
 ### Rank saved checkpoints
 
@@ -213,7 +274,24 @@ deterministic actions and shared evaluation seeds. To compare checkpoints for
 the 91×91×91 architecture:
 
 ```bash
-python rank_checkpoints.py --pattern 'balance_ppo_91x91x91_*_steps.zip'
+python rank_checkpoints.py --pattern 'balance_ppo_91x91x91_*_cps0p05_*_steps.zip'
+```
+
+To compare two specific TensorBoard runs:
+
+```bash
+python rank_checkpoints.py --run RUN_NAME_1 RUN_NAME_2
+```
+
+Replace `RUN_NAME_1` and `RUN_NAME_2` with directories under `checkpoints/`.
+
+Without `--run`, patterns search the checkpoint directory recursively. With
+`--run`, only the named `checkpoints/<run>/` directories are searched. Patterns
+can contain path components, so historical fixed-observation checkpoints can
+be selected without listing each run:
+
+```bash
+python rank_checkpoints.py --pattern '*_cp_cv_rp_1/*_steps.zip'
 ```
 
 By default, when more than 40 checkpoints match, the script screens them on
@@ -227,7 +305,16 @@ Use `--shortlist 0` to evaluate every matching checkpoint on the final seeds.
 python evaluate_viewer.py
 ```
 
-The viewer displays the trained policy controlling the robot. Inspect whether the cylinder actually contacts the ground and whether the robot translates or tips over; the free joint does not enforce continuous ground contact.
+Use `--stochastic --seed 200` to watch the sampled policy actions from the
+same seed as the first episode of a matching numerical evaluation.
+Set the viewer's initial roll range in radians with the same one-bound or
+two-bound syntax as training. The viewer defaults to ±0.08 rad:
+
+```bash
+python evaluate_viewer.py model.zip --initial-roll-range 0.02 0.03 --seed 42
+```
+
+The viewer restores the model's observation order and displays the trained policy controlling the robot. Inspect whether the cylinder actually contacts the ground and whether the robot translates or tips over; the free joint does not enforce continuous ground contact.
 
 ### Generate evaluation plots
 
@@ -238,10 +325,12 @@ python plot_evaluation.py
 Plot a particular episode:
 
 ```bash
-python plot_evaluation.py --episode 3
+python plot_evaluation.py --csv evaluation_balance_ppo_91x91x91_cp_ca_rp.csv --episode 3
 ```
 
-The **1-DOF plotting script** should display available CSV measurements such as roll target versus actual angle, COM Y offset and velocity, roll actuator torque, gravity torque, angular momentum, and reward components. Plots of horizontal travel or upper-body height require those columns to be exported by `evaluate.py`.
+The plotting script uses the 1-DOF CSV columns. It plots available measurements
+such as roll target versus actual angle, COM Y offset and its derivatives,
+roll actuator torque, gravity torque, angular momentum, and reward components.
 
 ## Project Structure
 
@@ -250,24 +339,23 @@ The **1-DOF plotting script** should display available CSV measurements such as 
 ├── balance.xml             # MuJoCo 1-DOF robot model
 ├── balance_env.py          # Gymnasium environment, reward, termination
 ├── train.py                # PPO training and continuation
-├── train_loop.sh           # Staged training toward cumulative targets
 ├── evaluate.py             # Numerical evaluation and CSV export
 ├── rank_checkpoints.py     # Checkpoint ranking on shared evaluation seeds
 ├── evaluate_viewer.py      # Interactive MuJoCo visualization
 ├── plot_evaluation.py      # Evaluation plots
 ├── test_env.py             # Basic environment test
-├── balance_ppo.zip         # Current saved policy, when available
+├── balance_ppo_*_cps*.zip  # Saved policies, when available
 ├── evaluation.csv          # Generated evaluation data
-├── models/                 # Training-loop backups
-├── checkpoints/            # Optional periodic PPO checkpoints
+├── checkpoints/            # Top-ranked PPO update snapshots
 └── logs/                   # TensorBoard logs, when generated
 ```
 
-Generated models, backups, CSV files, logs, and plots are created as needed and may not exist in a fresh checkout.
+Generated models, CSV files, logs, and plots are created as needed and may not exist in a fresh checkout.
 
 ## Current Limitations and Future Work
 
-- Evaluate how COM acceleration, roll angular acceleration, and roll angular velocity affect balancing performance when added to the observation vector alongside the existing roll joint angle.
+- The available observation fields can be combined in different orders, but each checkpoint stores its observation order and evaluation restores it automatically. Policies trained with different observation sets are separate experiments and should be compared using matching evaluation conditions.
+- The contact point is an approximation and can become inaccurate as the cylinder tilts, moves, or loses contact.
 - Validate the simulation's actuator response, control interval, and sensor assumptions before deploying to hardware.
 
 ## Notes

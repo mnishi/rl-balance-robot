@@ -1,7 +1,9 @@
 import argparse
+import math
 import time
 
 import mujoco.viewer
+import torch
 from stable_baselines3 import PPO
 
 from balance_env import BalanceEnv
@@ -14,18 +16,53 @@ def main():
     parser.add_argument(
         "model",
         nargs="?",
-        default="balance_ppo.zip",
         help="PPO model file"
+    )
+    parser.add_argument(
+        "--stochastic",
+        action="store_true",
+        help="Sample actions from the trained policy instead of using its mean action",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        help="Seed for the initial state and stochastic actions",
+    )
+    parser.add_argument(
+        "--initial-roll-range",
+        nargs="+",
+        type=float,
+        default=[BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE],
+        metavar="RAD",
+        help="Initial roll angle in radians: MAX or MIN MAX absolute bounds (default: 0.08)",
     )
 
     args = parser.parse_args()
+    if args.seed is not None and args.seed < 0:
+        parser.error("--seed must be nonnegative")
+    if len(args.initial_roll_range) > 2:
+        parser.error("--initial-roll-range takes MAX or MIN MAX")
+    initial_roll_min = args.initial_roll_range[0] if len(args.initial_roll_range) == 2 else 0.0
+    initial_roll_max = args.initial_roll_range[-1]
+    if (
+        not all(map(math.isfinite, args.initial_roll_range))
+        or not 0 <= initial_roll_min <= initial_roll_max
+    ):
+        parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
+    if args.model is None:
+        args.model = BalanceEnv.default_model_path(BalanceEnv.DEFAULT_OBSERVATION)
 
-    env = BalanceEnv()
+    model = PPO.load(args.model)
+    env = BalanceEnv(
+        getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION),
+        initial_roll_range=initial_roll_max,
+        initial_roll_min=initial_roll_min,
+        com_progress_scale=getattr(
+            model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+        ),
+    )
 
     try:
-        # Load PPO model
-        model = PPO.load(args.model)
-
         # Check observation compatibility
         if model.observation_space.shape != env.observation_space.shape:
             raise ValueError(
@@ -34,9 +71,19 @@ def main():
                 f"environment={env.observation_space.shape}"
             )
 
-        obs, _ = env.reset()
+        obs, _ = env.reset(seed=args.seed)
+        if args.stochastic and args.seed is not None:
+            torch.manual_seed(args.seed % (1 << 64))
 
         print(f"Loading model: {args.model}")
+        print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
+        if initial_roll_min == 0:
+            print(f"Initial roll range: {-initial_roll_max:g} to {initial_roll_max:g} rad")
+        else:
+            print(
+                f"Initial roll magnitude: {initial_roll_min:g} to "
+                f"{initial_roll_max:g} rad (random sign)"
+            )
         print("Starting viewer...")
 
         # Simulation time per control step
@@ -63,23 +110,24 @@ def main():
                 # Predict the next action
                 action, _ = model.predict(
                     obs,
-                    deterministic=True
+                    deterministic=not args.stochastic
                 )
 
                 # Advance simulation
-                obs, reward, terminated, truncated, _ = env.step(
+                obs, reward, terminated, truncated, info = env.step(
                     action
                 )
 
+                measurements = info["measurements"]
                 step += 1
 
                 # Print evaluation log every 10 steps
                 if step % 10 == 0:
                   print(
                       f"step={step:4d}, "
-                      f"com_y={obs[0]:+.4f}, "
-                      f"com_vy={obs[1]:+.4f}, "
-                      f"roll={obs[2]:+.3f}, "
+                      f"com_y={measurements['cp']:+.4f}, "
+                      f"com_vy={measurements['cv']:+.4f}, "
+                      f"roll={measurements['rp']:+.3f}, "
                       f"action={action}, "
                       f"reward={reward:.4f}"
                       )

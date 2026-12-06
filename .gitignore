@@ -3,3 +3,8 @@ checkpoints
 logs
 .png
 .csv
+/AGENTS.md
+balance_ppo_*.zip
+*.csv
+models*/
+README_*

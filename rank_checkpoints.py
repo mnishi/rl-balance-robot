@@ -18,7 +18,14 @@ class ModelSpecificationMismatch(ValueError):
 
 def evaluate_checkpoint(path, seeds):
     model = PPO.load(path, device="cpu")
-    env = BalanceEnv()
+    observation = getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION)
+    com_progress_scale = getattr(
+        model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+    )
+    try:
+        env = BalanceEnv(observation, com_progress_scale=com_progress_scale)
+    except (TypeError, ValueError) as exc:
+        raise ModelSpecificationMismatch(f"{path}: invalid stored observation {observation!r}") from exc
     lengths = []
     rewards = []
     completions = 0
@@ -54,6 +61,7 @@ def evaluate_checkpoint(path, seeds):
         completions,
         mean(rewards),
         sum(length > 1600 for length in lengths),
+        "_".join(env.observation),
     )
 
 
@@ -74,7 +82,14 @@ def rank(pool, paths, seeds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, default=Path("checkpoints"))
-    parser.add_argument("--pattern", default="*.zip", help="Glob relative to the directory")
+    parser.add_argument(
+        "--pattern", nargs="+", action="extend", metavar="GLOB",
+        help="Globs relative to the search directory or run directories (default: *.zip)",
+    )
+    parser.add_argument(
+        "--run", nargs="+", action="extend", metavar="NAME",
+        help="Only evaluate checkpoints in these run directories",
+    )
     parser.add_argument("--top", type=int, default=10, help="Number of results to display")
     parser.add_argument(
         "--shortlist", type=int, default=40,
@@ -92,9 +107,32 @@ def main():
     if args.seed < args.screen_episodes:
         parser.error("--seed must be at least --screen-episodes")
 
-    paths = sorted(path for path in args.directory.glob(args.pattern) if path.is_file())
+    patterns = args.pattern or ["*.zip"]
+    if args.run:
+        search_dirs = []
+        for name in dict.fromkeys(args.run):
+            if Path(name).name != name or name in (".", ".."):
+                parser.error(f"Invalid run name: {name!r}")
+            directory = args.directory / name
+            if not directory.is_dir():
+                parser.error(f"Run directory not found: {directory}")
+            search_dirs.append(directory)
+    else:
+        search_dirs = [args.directory]
+
+    paths = sorted({
+        path
+        for directory in search_dirs
+        for pattern in patterns
+        for path in (
+            directory.rglob(pattern)
+            if not args.run and "/" not in pattern
+            else directory.glob(pattern)
+        )
+        if path.is_file()
+    })
     if not paths:
-        parser.error(f"No checkpoints match {args.pattern!r} in {args.directory}")
+        parser.error(f"No checkpoints match {patterns!r} in {args.directory}")
     if not Path("balance.xml").is_file():
         parser.error("Run from the project directory containing balance.xml")
 
@@ -114,11 +152,17 @@ def main():
         )
         results = rank(pool, paths, range(args.seed, args.seed + args.episodes))
 
-    print(f"{'Rank':>4}  {'Mean steps':>10}  {'>1600':>9}  {'Finished':>9}  {'Mean reward':>11}  Checkpoint")
-    for index, (path, length, full, reward, over1600) in enumerate(results[:args.top], 1):
+    displayed = results[:args.top]
+    observation_width = max(len("Observation"), max(len(row[-1]) for row in displayed))
+    print(
+        f"{'Rank':>4}  {'Mean steps':>10}  {'>1600':>9}  {'Finished':>9}  "
+        f"{'Mean reward':>11}  {'Observation':<{observation_width}}  Checkpoint"
+    )
+    for index, (path, length, full, reward, over1600, observation) in enumerate(displayed, 1):
         print(
             f"{index:>4}  {length:>10.1f}  {f'{over1600}/{args.episodes}':>9}  "
-            f"{f'{full}/{args.episodes}':>9}  {reward:>11.2f}  {path}"
+            f"{f'{full}/{args.episodes}':>9}  {reward:>11.2f}  "
+            f"{observation:<{observation_width}}  {path}"
         )
 
 

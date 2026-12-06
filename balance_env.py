@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import gymnasium as gym
 from gymnasium import spaces
 import mujoco
@@ -5,9 +7,33 @@ import numpy as np
 
 
 class BalanceEnv(gym.Env):
-    def __init__(self):
+    DEFAULT_OBSERVATION = ("cp", "cv", "rp")
+    DEFAULT_INITIAL_ROLL_RANGE = 0.08
+    DEFAULT_COM_PROGRESS_SCALE = 0.05
+    OBSERVATION_FIELDS = {
+        "cp": "com_y",
+        "cv": "com_vy",
+        "ca": "com_ay",
+        "rp": "roll",
+        "rv": "roll_velocity",
+        "ra": "roll_acceleration",
+    }
+
+    def __init__(
+        self, observation=DEFAULT_OBSERVATION, *,
+        initial_roll_range=DEFAULT_INITIAL_ROLL_RANGE, initial_roll_min=0.0,
+        com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
+    ):
         super().__init__()
 
+        self.observation = tuple(observation)
+        if not self.observation or any(name not in self.OBSERVATION_FIELDS for name in self.observation):
+            raise ValueError(f"Invalid observation fields: {self.observation}")
+        if not np.isfinite(com_progress_scale) or com_progress_scale <= 0:
+            raise ValueError("com_progress_scale must be finite and positive")
+        self.initial_roll_range = initial_roll_range
+        self.initial_roll_min = initial_roll_min
+        self.com_progress_scale = float(com_progress_scale)
         self.model = mujoco.MjModel.from_xml_path("balance.xml")
         self.data = mujoco.MjData(self.model)
 
@@ -58,14 +84,10 @@ class BalanceEnv(gym.Env):
             dtype=np.float32
         )
 
-        # Observation:
-        # COM Y offset
-        # COM Y velocity
-        # Roll joint angle
         self.observation_space = spaces.Box(
             low=-np.inf,
             high=np.inf,
-            shape=(3,),
+            shape=(len(self.observation),),
             dtype=np.float32
         )
 
@@ -86,19 +108,39 @@ class BalanceEnv(gym.Env):
         )
 
         self.prev_com_offset = None
+        self.prev_com_velocity = None
         
         # Initial ground-contact body position in world coordinates
         self.initial_ball_xy = None
 
-        # Previous oscillation energy
-        self.prev_osc_energy = None
-        
-        # Oscillation energy scales
-        self.com_position_scale = 0.05
-        self.com_velocity_scale = 0.2
-        
-        # Energy change reward coefficient
-        self.energy_reward_weight = 0.1
+        self.com_progress_weight = 100.0
+
+    @classmethod
+    def add_observation_argument(cls, parser):
+        parser.add_argument(
+            "--observation", nargs="+", choices=tuple(cls.OBSERVATION_FIELDS),
+            default=cls.DEFAULT_OBSERVATION,
+            help="Observation fields in input order (default: cp cv rp)",
+        )
+
+    def check_model_observation(self, model):
+        model_observation = getattr(model, "observation_fields", self.DEFAULT_OBSERVATION)
+        if tuple(model_observation) != self.observation:
+            raise ValueError(
+                f"Observation mismatch: model={model_observation}, "
+                f"environment={self.observation}"
+            )
+
+    @classmethod
+    def default_model_path(cls, observation):
+        tag = format(cls.DEFAULT_COM_PROGRESS_SCALE, ".12g").replace(".", "p").replace("-", "m")
+        path = f"balance_ppo_{'_'.join(observation)}_cps{tag}.zip"
+        legacy_paths = (f"balance_ppo_{'_'.join(observation)}.zip", "balance_ppo.zip")
+        if not Path(path).exists():
+            for legacy_path in legacy_paths:
+                if tuple(observation) == cls.DEFAULT_OBSERVATION and Path(legacy_path).exists():
+                    return legacy_path
+        return path
 
     def get_contact_point(self):
         # Approximate the cylinder contact point.
@@ -111,7 +153,7 @@ class BalanceEnv(gym.Env):
             -self.contact_radius
         ])
 
-    def get_obs(self):
+    def _measure_observation(self):
         com_position = self.data.subtree_com[self.ball]
         contact_point = self.get_contact_point()
 
@@ -121,27 +163,39 @@ class BalanceEnv(gym.Env):
         )
 
         # COM offset velocity
+        dt = self.model.opt.timestep * self.frame_skip
         if self.prev_com_offset is None:
             com_velocity = 0.0
         else:
-            dt = self.model.opt.timestep * self.frame_skip
-
             com_velocity = (
                 com_offset - self.prev_com_offset
             ) / dt
 
         self.prev_com_offset = float(com_offset)
+        com_acceleration = 0.0
+        if self.prev_com_velocity is not None:
+            com_acceleration = (com_velocity - self.prev_com_velocity) / dt
+        # The reset observation has no finite-difference velocity sample.
+        self.prev_com_velocity = com_velocity if self.steps > 0 else None
 
         # Roll joint angle
         roll = self.data.qpos[self.roll_qpos]
 
-        obs = np.array([
-            com_offset,
-            com_velocity,
-            roll
-        ], dtype=np.float32)
+        values = {
+            "cp": com_offset,
+            "cv": com_velocity,
+            "ca": com_acceleration,
+            "rp": roll,
+            "rv": self.data.qvel[self.roll_dof],
+            "ra": self.data.qacc[self.roll_dof],
+        }
+        return {name: float(np.float32(value)) for name, value in values.items()}
 
-        return obs
+    def _observation_vector(self, values):
+        return np.array([values[name] for name in self.observation], dtype=np.float32)
+
+    def get_obs(self):
+        return self._observation_vector(self._measure_observation())
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -152,9 +206,12 @@ class BalanceEnv(gym.Env):
         )
 
         # Randomize initial roll joint angle
-        self.data.qpos[self.roll_qpos] = (
-            self.np_random.uniform(-0.08, 0.08)
-        )
+        if self.initial_roll_min == 0:
+            initial_roll = self.np_random.uniform(-self.initial_roll_range, self.initial_roll_range)
+        else:
+            magnitude = self.np_random.uniform(self.initial_roll_min, self.initial_roll_range)
+            initial_roll = magnitude if self.np_random.integers(2) else -magnitude
+        self.data.qpos[self.roll_qpos] = initial_roll
 
         # Reset actuator target
         self.data.ctrl[self.roll_motor] = 0.0
@@ -169,18 +226,10 @@ class BalanceEnv(gym.Env):
 
         self.steps = 0
         self.prev_com_offset = None
+        self.prev_com_velocity = None
 
-        # Previous oscillation energy
-        self.prev_osc_energy = None
-        
-        # Oscillation energy scales
-        self.com_position_scale = 0.05
-        self.com_velocity_scale = 0.2
-        
-        # Energy change reward coefficient
-        self.energy_reward_weight = 0.1
-
-        return self.get_obs(), {}
+        values = self._measure_observation()
+        return self._observation_vector(values), {"measurements": values}
 
     def step(self, action):
         action = np.clip(
@@ -203,7 +252,9 @@ class BalanceEnv(gym.Env):
 
         self.steps += 1
 
-        obs = self.get_obs()
+        previous_com_offset = self.prev_com_offset
+        values = self._measure_observation()
+        obs = self._observation_vector(values)
 
         com_position = self.data.subtree_com[self.ball]
         contact_point = self.get_contact_point()
@@ -238,38 +289,13 @@ class BalanceEnv(gym.Env):
             (momentum_magnitude / momentum_scale) ** 2
         )
 
-        # Oscillation energy based on COM offset and velocity
-        com_y = float(obs[0])
-        com_vy = float(obs[1])
-        
-        osc_energy = 0.5 * (
-            (com_y / self.com_position_scale) ** 2
-            + (com_vy / self.com_velocity_scale) ** 2
+        # Reward movement toward the contact point along Y.
+        com_offset = abs(com_position[1] - contact_point[1])
+        com_progress = abs(previous_com_offset) - com_offset
+        com_progress_reward = torque_reward ** 2 * self.com_progress_weight * np.clip(
+            com_progress / self.com_progress_scale, -1.0, 1.0
         )
-        
-        # Calculate the change in oscillation energy
-        if self.prev_osc_energy is None:
-            energy_change = 0.0
-        else:
-            energy_change = osc_energy - self.prev_osc_energy
-        
-        self.prev_osc_energy = osc_energy
-        
-        # Reward energy reduction and penalize energy increase
-        energy_reward = -self.energy_reward_weight * np.clip(
-            energy_change, -1.0, 1.0
-        )
-        
-        # Combined reward
-        reward = (
-            torque_reward * momentum_reward
-            + energy_reward
-        )
-
-        # Termination based on COM offset along Y
-        com_offset = abs(
-            com_position[1] - contact_point[1]
-        )
+        reward = max(0.0, torque_reward * momentum_reward + com_progress_reward)
 
         # Upper body height above the ground
         upper_height = self.data.xpos[self.upper_body][2]
@@ -306,7 +332,10 @@ class BalanceEnv(gym.Env):
             float(reward),
             terminated,
             truncated,
-            {}
+            {
+                "measurements": values,
+                "com_progress_reward": float(com_progress_reward),
+            }
         )
 
     def get_total_angular_momentum(self, contact_point):

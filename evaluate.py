@@ -1,7 +1,9 @@
 import argparse
 import csv
+from pathlib import Path
 
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 
 from balance_env import BalanceEnv
@@ -72,8 +74,20 @@ def main():
     parser.add_argument(
         "model",
         nargs="?",
-        default="balance_ppo.zip",
-        help="PPO model file or 'zero' for zero-action evaluation"
+        help="PPO model file (defaults to the standard-observation model)"
+    )
+
+    parser.add_argument(
+        "--zero",
+        nargs="+",
+        choices=tuple(BalanceEnv.OBSERVATION_FIELDS),
+        help="Run zero-action evaluation with the given observation fields in input order",
+    )
+
+    parser.add_argument(
+        "--stochastic",
+        action="store_true",
+        help="Sample actions from the trained policy instead of using its mean action",
     )
 
     parser.add_argument(
@@ -84,29 +98,52 @@ def main():
     )
 
     parser.add_argument(
+        "--seed",
+        type=int,
+        help="First episode seed for reset and stochastic actions. Subsequent seeds are consecutive.",
+    )
+
+    parser.add_argument(
         "--csv",
-        default="evaluation.csv",
-        help="CSV output path"
+        help="CSV output path (defaults to a name based on the model or zero-action observations)"
     )
 
     args = parser.parse_args()
-
+    if args.zero is not None and args.model is not None:
+        parser.error("--zero cannot be combined with a model file")
+    if args.zero is not None and args.stochastic:
+        parser.error("--stochastic requires model evaluation")
     if args.episodes < 1:
         parser.error("--episodes must be at least 1")
+    if args.seed is not None and args.seed < 0:
+        parser.error("--seed must be nonnegative")
 
-    env = BalanceEnv()
+    if args.zero is not None:
+        model = None
+        observation = args.zero
+        print("Evaluation mode: zero action")
+    else:
+        model_path = args.model or BalanceEnv.default_model_path(BalanceEnv.DEFAULT_OBSERVATION)
+        model = PPO.load(model_path)
+        observation = getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION)
+        com_progress_scale = getattr(
+            model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+        )
+        print(f"Loading model: {model_path}")
+        print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
+
+    if model is None:
+        com_progress_scale = BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+    env = BalanceEnv(observation, com_progress_scale=com_progress_scale)
+    if args.csv is None:
+        run_name = f"zero_{'_'.join(env.observation)}" if model is None else Path(model_path).stem
+        if args.stochastic:
+            run_name += "_stochastic"
+        args.csv = f"evaluation_{run_name}.csv"
 
     try:
 
-        # Load PPO model or select zero-action evaluation
-        if args.model == "zero":
-            model = None
-            print("Evaluation mode: zero action")
-
-        else:
-            model = PPO.load(args.model)
-            print(f"Loading model: {args.model}")
-
+        if model is not None:
             # Check observation compatibility
             if model.observation_space.shape != env.observation_space.shape:
                 raise ValueError(
@@ -143,12 +180,19 @@ def main():
                 "angular_momentum",
                 "momentum_reward",
                 "com_tilt_deg",
-                "reward"
+                "reward",
+                "com_ay",
+                "roll_velocity",
+                "roll_acceleration",
+                "com_progress_reward",
             ])
 
             for episode in range(1, args.episodes + 1):
 
-                obs, _ = env.reset()
+                seed = None if args.seed is None else args.seed + episode - 1
+                obs, _ = env.reset(seed=seed)
+                if args.stochastic and seed is not None:
+                    torch.manual_seed(seed % (1 << 64))
                 total_reward = 0.0
                 steps = 0
 
@@ -163,7 +207,7 @@ def main():
                     else:
                         action, _ = model.predict(
                             obs,
-                            deterministic=True
+                            deterministic=not args.stochastic
                         )
 
                     # Match the action clipping performed by the environment
@@ -174,18 +218,15 @@ def main():
                     )
 
                     # Execute simulation
-                    obs, reward, terminated, truncated, _ = env.step(
+                    obs, reward, terminated, truncated, info = env.step(
                         action
                     )
 
                     steps = step + 1
                     total_reward += float(reward)
 
-                    # Get observation values
-                    com_y, com_vy, roll = map(
-                        float,
-                        obs[:3]
-                    )
+                    measurements = info["measurements"]
+                    com_y, com_vy, roll = (measurements[name] for name in env.DEFAULT_OBSERVATION)
 
                     # Get target angle
                     roll_target = float(
@@ -220,7 +261,11 @@ def main():
                         momentum,
                         momentum_reward,
                         com_tilt_deg,
-                        reward
+                        reward,
+                        measurements["ca"],
+                        measurements["rv"],
+                        measurements["ra"],
+                        info["com_progress_reward"],
                     ])
 
                     # Print reward components every 10 steps

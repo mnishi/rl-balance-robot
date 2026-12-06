@@ -111,7 +111,6 @@ def main():
     parser.add_argument(
         "--model",
         type=str,
-        default="balance_ppo.zip",
         help="Path to trained PPO model"
     )
 
@@ -130,12 +129,12 @@ def main():
     )
 
     args = parser.parse_args()
-
-    # Initialize environment
-    env = BalanceEnv()
+    if args.model is None:
+        args.model = BalanceEnv.default_model_path(BalanceEnv.DEFAULT_OBSERVATION)
 
     # Load trained PPO model
     agent = PPO.load(args.model)
+    env = BalanceEnv(getattr(agent, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION))
 
     # Get ball body ID
     ball_id = mujoco.mj_name2id(
@@ -159,6 +158,11 @@ def main():
     )
 
     try:
+        if agent.observation_space.shape != env.observation_space.shape:
+            raise ValueError(
+                f"Observation shape mismatch: model={agent.observation_space.shape}, "
+                f"environment={env.observation_space.shape}"
+            )
 
         for episode in range(1, args.episodes + 1):
 

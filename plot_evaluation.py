@@ -1,11 +1,11 @@
 import argparse
+import math
 from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
-import numpy as np
 import pandas as pd
 
 
@@ -42,11 +42,18 @@ def main():
 
     parser.add_argument(
         "--csv",
-        default="evaluation.csv",
         help="Evaluation CSV file"
     )
 
     args = parser.parse_args()
+    if args.csv is None:
+        candidates = (
+            Path("evaluation_balance_ppo_cp_cv_rp.csv"),
+            Path("evaluation_balance_ppo.csv"),
+            Path("evaluation_cp_cv_rp.csv"),
+            Path("evaluation.csv"),
+        )
+        args.csv = next((path for path in candidates if path.is_file()), candidates[0])
 
     # Load evaluation data
     df = pd.read_csv(args.csv)
@@ -65,126 +72,54 @@ def main():
     # CSV step starts at zero
     time = (df["step"].to_numpy() + 1) * dt
 
-    # Convert joint angles to degrees
-    pitch = np.degrees(df["pitch"])
-    roll = np.degrees(df["roll"])
-
-    pitch_target = np.degrees(df["pitch_target"])
-    roll_target = np.degrees(df["roll_target"])
-
-    # Convert COM position to millimeters
-    com_x = df["com_x"] * 1000.0
-    com_y = df["com_y"] * 1000.0
-
-    # COM relative velocity
-    com_vx = df["com_vx"]
-    com_vy = df["com_vy"]
-
-    # Plot pitch angle
-    save_plot(
-        "evaluation_pitch.png",
-        "Pitch: Target vs Actual",
-        "Pitch Angle [deg]",
-        time,
-        [
-            (pitch, "Actual", "-"),
-            (pitch_target, "Target", "--")
-        ]
+    plots = (
+        ("roll", "Roll: Target vs Actual", "Angle [deg]", 180.0 / math.pi, (
+            ("roll", "Actual", "-"),
+            ("roll_target", "Target", "--"),
+        )),
+        ("com_position", "COM Y Offset", "Position [mm]", 1000.0, (
+            ("com_y", "COM Y", "-"),
+        )),
+        ("com_velocity", "COM Y Offset Velocity", "Velocity [m/s]", 1.0, (
+            ("com_vy", "COM Vy", "-"),
+        )),
+        ("com_acceleration", "COM Y Offset Acceleration", "Acceleration [m/s²]", 1.0, (
+            ("com_ay", "COM Ay", "-"),
+        )),
+        ("roll_velocity", "Roll Angular Velocity", "Angular velocity [rad/s]", 1.0, (
+            ("roll_velocity", "Roll angular velocity", "-"),
+        )),
+        ("roll_acceleration", "Roll Angular Acceleration", "Angular acceleration [rad/s²]", 1.0, (
+            ("roll_acceleration", "Roll angular acceleration", "-"),
+        )),
+        ("actuator_torque", "Roll Actuator Torque", "Torque [N m]", 1.0, (
+            ("roll_torque", "Roll torque", "-"),
+        )),
+        ("torque", "Roll-Axis Gravitational Torque", "Torque [N m]", 1.0, (
+            ("gravity_torque", "Gravity torque", "-"),
+        )),
+        ("momentum", "Roll-Axis Angular Momentum", "Angular momentum [kg m²/s]", 1.0, (
+            ("angular_momentum", "Angular momentum", "-"),
+        )),
+        ("com_tilt", "Center of Mass Tilt", "Tilt [deg]", 1.0, (
+            ("com_tilt_deg", "COM tilt", "-"),
+        )),
+        ("reward", "Reward Components", "Reward", 1.0, (
+            ("torque_reward", "Torque reward", "-"),
+            ("momentum_reward", "Momentum reward", "--"),
+            ("com_progress_reward", "COM progress reward", ":"),
+            ("reward", "Total reward", "-."),
+        )),
     )
 
-    # Plot roll angle
-    save_plot(
-        "evaluation_roll.png",
-        "Roll: Target vs Actual",
-        "Roll Angle [deg]",
-        time,
-        [
-            (roll, "Actual", "-"),
-            (roll_target, "Target", "--")
+    for name, title, ylabel, scale, fields in plots:
+        series = [
+            (df[column] * scale, label, style)
+            for column, label, style in fields
+            if column in df.columns
         ]
-    )
-
-    # Plot COM position
-    save_plot(
-        "evaluation_com_position.png",
-        "COM Position Relative to Ball Center",
-        "COM Position [mm]",
-        time,
-        [
-            (com_x, "COM X", "-"),
-            (com_y, "COM Y", "--")
-        ]
-    )
-
-    # Plot COM velocity
-    save_plot(
-        "evaluation_com_velocity.png",
-        "COM Velocity Relative to Ball Center",
-        "COM Velocity [m/s]",
-        time,
-        [
-            (com_vx, "COM Vx", "-"),
-            (com_vy, "COM Vy", "--")
-        ]
-    )
-
-    # Plot actuator torques
-    save_plot(
-        "evaluation_actuator_torque.png",
-        "Actuator Torques",
-        "Torque [N m]",
-        time,
-        [
-            (df["pitch_torque"], "Pitch torque", "-"),
-            (df["roll_torque"], "Roll torque", "--")
-        ]
-    )
-
-    # Plot gravitational torque
-    save_plot(
-        "evaluation_torque.png",
-        "Gravitational Torque",
-        "Torque [N m]",
-        time,
-        [
-            (df["gravity_torque"], "Gravity torque", "-")
-        ]
-    )
-
-    # Plot angular momentum
-    save_plot(
-        "evaluation_momentum.png",
-        "Total Angular Momentum",
-        "Angular Momentum [kg m^2/s]",
-        time,
-        [
-            (df["angular_momentum"], "Angular momentum", "-")
-        ]
-    )
-
-    # Plot center of mass tilt
-    save_plot(
-        "evaluation_com_tilt.png",
-        "Center of Mass Tilt",
-        "COM Tilt [deg]",
-        time,
-        [
-            (df["com_tilt_deg"], "COM tilt", "-")
-        ]
-    )
-
-    # Plot reward components
-    save_plot(
-        "evaluation_reward.png",
-        "Reward Components",
-        "Reward",
-        time,
-        [
-            (df["torque_reward"], "Torque reward", "-"),
-            (df["momentum_reward"], "Momentum reward", "--"),
-            (df["reward"], "Total reward", "-.")
-        ]
-    )
+        if series:
+            save_plot(f"evaluation_{name}.png", title, ylabel, time, series)
 
 
 if __name__ == "__main__":
