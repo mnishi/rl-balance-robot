@@ -71,7 +71,6 @@ def main():
                 f"environment={env.observation_space.shape}"
             )
 
-        obs, _ = env.reset(seed=args.seed)
         if args.stochastic and args.seed is not None:
             torch.manual_seed(args.seed % (1 << 64))
 
@@ -93,6 +92,8 @@ def main():
             env.model,
             env.data
         ) as viewer:
+            episode = 0
+            obs, _ = env.reset(seed=args.seed)
             # View nearly along the Roll axis (world X axis).
             # A slight offset makes the cylinder and joint depth visible.
             with viewer.lock():
@@ -135,21 +136,28 @@ def main():
                 # Update viewer
                 viewer.sync()
 
-                # Stop when the episode ends
+                # Start another episode when this one ends.
                 if terminated or truncated:
-
                     print(
-                        f"Episode ended: "
+                        f"Episode {episode + 1} ended: "
                         f"steps={step}, "
                         f"terminated={terminated}, "
                         f"truncated={truncated}"
                     )
-
-                    # Keep the viewer open until manually closed
-                    while viewer.is_running():
+                    # Leave time to inspect the final state before resetting.
+                    for _ in range(30):
+                        if not viewer.is_running():
+                            break
                         time.sleep(0.1)
+                    if not viewer.is_running():
+                        break
 
-                    break
+                    episode += 1
+                    next_seed = None if args.seed is None else args.seed + episode
+                    obs, _ = env.reset(seed=next_seed)
+                    step = 0
+                    viewer.sync()
+                    continue
 
                 # Match simulation time
                 elapsed = time.perf_counter() - start

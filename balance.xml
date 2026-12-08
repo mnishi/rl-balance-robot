@@ -15,10 +15,10 @@
     <actuator>
         <position name="roll_motor"
             joint="roll"
-            kp="2"
-            kv="0.1"
+            kp="5"
+            kv="0.05"
             forcelimited="true"
-            forcerange="-2.5 2.5"
+            forcerange="-0.49 0.49"
             ctrlrange="-1.3963 1.3963"
             ctrllimited="true"/>
     </actuator>
@@ -42,7 +42,7 @@
                 type="cylinder"
                 size="0.02 0.05"
                 euler="0 90 0"
-                mass="0.04"
+                mass="0.040"
                 friction="1.0 0.005 0.0001"
                 rgba="0.3 0.3 0.3 1"/>
 
@@ -52,7 +52,7 @@
                     type="cylinder"
                     pos="0 0 0.05"
                     size="0.005 0.05"
-                    mass="0.020"
+                    mass="0.010"
                     rgba="0.2 0.2 0.2 1"/>
 
                 <body name="roll_frame" pos="0 0 0.1">
@@ -62,14 +62,14 @@
                         axis="1 0 0"
                         limited="true"
                         range="-80 80"
-                        damping="0.1"/>
+                        damping="0.01"/>
 
                     <geom name="roll_axis_geom"
                         type="cylinder"
                         size="0.01 0.015"
                         pos="0 0 0"
                         euler="0 90 0"
-                        mass="0.030"
+                        mass="0.021"
                         rgba="0.5 0.5 0.5 1"/>
 
                     <body name="upper_body" pos="0 0 0">
@@ -78,7 +78,7 @@
                             type="cylinder"
                             size="0.005 0.075"
                             pos="0 0 0.075"
-                            mass="0.010"
+                            mass="0.005"
                             rgba="0.5 0.5 0.5 1"/>
 
                         <geom name="upper_geom"

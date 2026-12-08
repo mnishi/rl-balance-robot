@@ -2,6 +2,8 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
+> **Best complete evaluation reported so far:** A 128×128 policy using `cp cv rp` and COM progress scale 0.051 m averaged **2,000 of 2,000 steps** and completed **90 of 90 episodes**, with a mean reward of 1,458.43. The ranking covered 400 checkpoints from four runs, screened on seeds 196–199; its top 40 were evaluated on seeds 200–289. The best candidate was at 22,192,128 training steps. This was a deterministic simulation evaluation; it does not establish performance on physical hardware.
+
 ## Robot and Simulation
 
 The MuJoCo model is defined in `balance.xml` and includes:
@@ -315,6 +317,7 @@ python evaluate_viewer.py model.zip --initial-roll-range 0.02 0.03 --seed 42
 ```
 
 The viewer restores the model's observation order and displays the trained policy controlling the robot. Inspect whether the cylinder actually contacts the ground and whether the robot translates or tips over; the free joint does not enforce continuous ground contact.
+After each episode ends, the viewer waits three seconds, then resets the environment and starts another episode. Close the MuJoCo window to stop the loop. When `--seed` is set, each episode uses the next seed in sequence.
 
 ### Generate evaluation plots
 
