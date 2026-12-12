@@ -15,15 +15,13 @@ for i in range(1000):
     obs, reward, terminated, truncated, info = env.step(action)
 
     if i < 20 or i % 50 == 0:
+      values = info["measurements"]
       print(
           f"step={env.steps}, "
           f"reward={reward:.3f}, "
-          f"com_x={obs[0]:.4f}, "
-          f"com_y={obs[1]:.4f}, "
-          f"com_vx={obs[2]:.4f}, "
-          f"com_vy={obs[3]:.4f}, "
-          f"pitch={obs[4]:.3f}, "
-          f"roll={obs[5]:.3f}"
+          f"com=({values['cp_x']:.4f}, {values['cp_y']:.4f}), "
+          f"pitch={values['pp']:.3f}, "
+          f"roll={values['rp']:.3f}"
       )
 
     if terminated or truncated:

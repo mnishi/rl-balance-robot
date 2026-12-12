@@ -1,52 +1,37 @@
 import argparse
 import csv
+from pathlib import Path
 
-import mujoco
 import numpy as np
+import torch
 from stable_baselines3 import PPO
 
 from balance_env import BalanceEnv
 
 
 def calculate_reward_components(env):
-    """Calculate gravity torque and angular momentum rewards."""
+    """Calculate balance rewards across both controlled axes."""
 
     # Calculate system center of mass
     com_position = env.data.subtree_com[env.ball]
-
-    # Calculate contact point
     ball_position = env.data.xpos[env.ball]
 
-    contact_point = ball_position + np.array([
-        0.0,
-        0.0,
-        -0.02
-    ])
+    contact_point = env.get_contact_point()
 
-    # Calculate gravity torque
-    gravity_torque = np.cross(
-        com_position - contact_point,
-        env.gravity_force
-    )
+    gravity_torque = np.cross(com_position - contact_point, env.gravity_force)
+    torque_magnitude = float(np.linalg.norm(gravity_torque[:2]))
 
-    torque = np.linalg.norm(gravity_torque)
-
-    # Gravity torque reward
     torque_reward = 1.0 / (
-        1.0 + torque / 0.01
+        1.0 + torque_magnitude / 0.01
     )
 
-    # Calculate total angular momentum
-    angular_momentum = env.get_total_angular_momentum(
-        contact_point
-    )
+    angular_momentum = env.get_total_angular_momentum(contact_point)
+    momentum_magnitude = float(np.linalg.norm(angular_momentum[:2]))
 
-    momentum = np.linalg.norm(angular_momentum)
-
-    # Angular momentum reward
     momentum_reward = 1.0 / (
-        1.0 + (momentum / 0.001) ** 2
+        1.0 + (momentum_magnitude / 0.001) ** 2
     )
+    ball_yaw_rate = float(env.get_ball_angular_velocity()[2])
 
     # Calculate COM tilt angle
     com_vector = com_position - contact_point
@@ -55,15 +40,21 @@ def calculate_reward_components(env):
         com_vector[:2]
     )
 
-    com_tilt_deg = np.degrees(
-        np.arctan2(horizontal_distance, com_vector[2])
+    com_tilt_deg = float(
+        np.degrees(
+            np.arctan2(
+                horizontal_distance,
+                com_vector[2]
+            )
+        )
     )
 
     return (
-        torque,
+        torque_magnitude,
         torque_reward,
-        momentum,
+        momentum_magnitude,
         momentum_reward,
+        ball_yaw_rate,
         com_tilt_deg
     )
 
@@ -75,218 +66,267 @@ def main():
     parser.add_argument(
         "model",
         nargs="?",
-        default="balance_ppo.zip",
-        help="PPO model file or 'zero' for zero-action evaluation"
+        help="PPO model file (defaults to the standard-observation model)"
+    )
+
+    parser.add_argument(
+        "--zero",
+        nargs="+",
+        choices=tuple(BalanceEnv.OBSERVATION_FIELDS),
+        help="Run zero-action evaluation with the given observation fields in input order",
+    )
+
+    parser.add_argument(
+        "--stochastic",
+        action="store_true",
+        help="Sample actions from the trained policy instead of using its mean action",
+    )
+
+    parser.add_argument(
+        "--episodes",
+        type=int,
+        default=10,
+        help="Number of evaluation episodes"
+    )
+
+    parser.add_argument(
+        "--seed",
+        type=int,
+        help="First episode seed for reset and stochastic actions. Subsequent seeds are consecutive.",
+    )
+
+    parser.add_argument(
+        "--csv",
+        help="CSV output path (defaults to a name based on the model or zero-action observations)"
     )
 
     args = parser.parse_args()
+    if args.zero is not None and args.model is not None:
+        parser.error("--zero cannot be combined with a model file")
+    if args.zero is not None and args.stochastic:
+        parser.error("--stochastic requires model evaluation")
+    if args.episodes < 1:
+        parser.error("--episodes must be at least 1")
+    if args.seed is not None and args.seed < 0:
+        parser.error("--seed must be nonnegative")
 
-    env = BalanceEnv()
-
-    # Load PPO model or select zero-action evaluation
-    if args.model == "zero":
+    if args.zero is not None:
         model = None
+        observation = args.zero
         print("Evaluation mode: zero action")
     else:
-        model = PPO.load(args.model)
-        print(f"Loading model: {args.model}")
+        model_path = args.model or BalanceEnv.default_model_path(BalanceEnv.DEFAULT_OBSERVATION)
+        model = PPO.load(model_path)
+        observation = getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION)
+        com_progress_scale = getattr(
+            model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+        )
+        print(f"Loading model: {model_path}")
+        print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
 
-        # Check observation compatibility
-        model_obs_shape = model.observation_space.shape
-        env_obs_shape = env.observation_space.shape
+    if model is None:
+        com_progress_scale = BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
+    env = BalanceEnv(observation, com_progress_scale=com_progress_scale)
+    if args.csv is None:
+        run_name = f"zero_{'_'.join(env.observation)}" if model is None else Path(model_path).stem
+        if args.stochastic:
+            run_name += "_stochastic"
+        args.csv = f"evaluation_{run_name}.csv"
 
-        if model_obs_shape != env_obs_shape:
-            raise ValueError(
-                f"Observation shape mismatch: "
-                f"model={model_obs_shape}, "
-                f"environment={env_obs_shape}"
-            )
+    try:
 
-    results = []
+        if model is not None:
+            # Check observation compatibility
+            if model.observation_space.shape != env.observation_space.shape:
+                raise ValueError(
+                    f"Observation shape mismatch: "
+                    f"model={model.observation_space.shape}, "
+                    f"environment={env.observation_space.shape}"
+                )
 
-    # Open CSV file once for all episodes
-    with open("evaluation.csv", "w", newline="") as csv_file:
+            # Check action compatibility
+            if model.action_space.shape != env.action_space.shape:
+                raise ValueError(
+                    f"Action shape mismatch: "
+                    f"model={model.action_space.shape}, "
+                    f"environment={env.action_space.shape}"
+                )
 
-        writer = csv.writer(csv_file)
+        results = []
 
-        writer.writerow([
-            "episode",
-            "step",
+        # Open CSV file once for all episodes
+        with open(args.csv, "w", newline="") as csv_file:
 
-            "com_x",
-            "com_y",
-            "com_vx",
-            "com_vy",
+            writer = csv.writer(csv_file)
 
-            "pitch",
-            "roll",
+            writer.writerow([
+                "episode",
+                "step",
+                "com_x",
+                "com_y",
+                "com_vx",
+                "com_vy",
+                "pitch",
+                "roll",
+                "pitch_target",
+                "roll_target",
+                "pitch_torque",
+                "roll_torque",
+                "gravity_torque",
+                "torque_reward",
+                "angular_momentum",
+                "momentum_reward",
+                "ball_yaw_rate",
+                "com_tilt_deg",
+                "reward",
+                "com_ax",
+                "com_ay",
+                "pitch_velocity",
+                "roll_velocity",
+                "pitch_acceleration",
+                "roll_acceleration",
+                "com_progress_reward",
+            ])
 
-            "pitch_target",
-            "roll_target",
+            for episode in range(1, args.episodes + 1):
 
-            "pitch_torque",
-            "roll_torque",
+                seed = None if args.seed is None else args.seed + episode - 1
+                obs, _ = env.reset(seed=seed)
+                if args.stochastic and seed is not None:
+                    torch.manual_seed(seed % (1 << 64))
+                total_reward = 0.0
+                steps = 0
 
-            "gravity_torque",
-            "torque_reward",
+                for step in range(env.max_steps):
 
-            "angular_momentum",
-            "momentum_reward",
+                    # Predict action or use zero action
+                    if model is None:
+                        action = np.zeros(
+                            env.action_space.shape,
+                            dtype=np.float32
+                        )
+                    else:
+                        action, _ = model.predict(
+                            obs,
+                            deterministic=not args.stochastic
+                        )
 
-            "com_tilt_deg",
-
-            "reward"
-        ])
-
-        for episode in range(100):
-
-            obs, info = env.reset()
-            total_reward = 0.0
-
-            for step in range(env.max_steps):
-
-                # Predict action or use zero action
-                if model is None:
-                    action = np.zeros(2, dtype=np.float32)
-                else:
-                    action, _ = model.predict(
-                        obs,
-                        deterministic=True
+                    # Match the action clipping performed by the environment
+                    clipped_action = np.clip(
+                        action,
+                        -1.0,
+                        1.0
                     )
 
-                # Execute simulation
-                obs, reward, terminated, truncated, info = env.step(
-                    action
-                )
-
-                # Get joint states
-                pitch = float(
-                    env.data.qpos[env.pitch_qpos]
-                )
-
-                roll = float(
-                    env.data.qpos[env.roll_qpos]
-                )
-
-                # Get target angles
-                pitch_target = float(
-                    action[0] * env.max_angle
-                )
-
-                roll_target = float(
-                    action[1] * env.max_angle
-                )
-
-                # Get actuator torques
-                pitch_torque = float(
-                    env.data.actuator_force[env.pitch_motor]
-                )
-
-                roll_torque = float(
-                    env.data.actuator_force[env.roll_motor]
-                )
-
-                # Calculate reward components
-                (
-                    torque,
-                    torque_reward,
-                    momentum,
-                    momentum_reward,
-                    com_tilt_deg
-                ) = calculate_reward_components(env)
-
-                total_reward += reward
-
-                # Use the same COM state as the training environment
-                com_x, com_y, com_vx, com_vy = map(
-                    float,
-                    obs[:4]
-                )
-
-                # Get joint angles from observation
-                pitch = float(obs[4])
-                roll = float(obs[5])
-
-                # Record evaluation data
-                writer.writerow([
-                    episode + 1,
-                    step,
-
-                    com_x,
-                    com_y,
-                    com_vx,
-                    com_vy,
-
-                    pitch,
-                    roll,
-
-                    pitch_target,
-                    roll_target,
-
-                    pitch_torque,
-                    roll_torque,
-
-                    torque,
-                    torque_reward,
-
-                    momentum,
-                    momentum_reward,
-
-                    com_tilt_deg,
-
-                    reward
-                ])
-
-                # Print reward components every 10 steps
-                if env.steps <= 200 and env.steps % 10 == 0:
-                    print(
-                        f"Episode={episode + 1}, "
-                        f"Step={env.steps:4d}, "
-                        f"Torque={torque:.6f} N*m, "
-                        f"Momentum={momentum:.8f} kg*m^2/s, "
-                        f"TorqueReward={torque_reward:.4f}, "
-                        f"MomentumReward={momentum_reward:.4f}, "
-                        f"Reward={reward:.4f}"
+                    # Execute simulation
+                    obs, reward, terminated, truncated, info = env.step(
+                        action
                     )
 
-                if terminated or truncated:
-                    break
+                    steps = step + 1
+                    total_reward += float(reward)
 
-            steps = step + 1
-            results.append(steps)
+                    measurements = info["measurements"]
+                    com_x, com_y = measurements["cp_x"], measurements["cp_y"]
+                    com_vx, com_vy = measurements["cv_x"], measurements["cv_y"]
+                    pitch, roll = measurements["pp"], measurements["rp"]
+                    pitch_target = float(clipped_action[0] * env.max_angle)
+                    roll_target = float(clipped_action[1] * env.max_angle)
+                    pitch_torque = float(env.data.actuator_force[env.pitch_motor])
+                    roll_torque = float(env.data.actuator_force[env.roll_motor])
 
-            print(
-                f"Episode {episode + 1} ended: "
-                f"steps={steps}, "
-                f"reward={total_reward:.2f}"
-            )
+                    # Calculate reward components
+                    (
+                        torque,
+                        torque_reward,
+                        momentum,
+                        momentum_reward,
+                        ball_yaw_rate,
+                        com_tilt_deg
+                    ) = calculate_reward_components(env)
 
-    print("\n===== Evaluation Results =====")
+                    # Record evaluation data
+                    writer.writerow([
+                        episode,
+                        step,
+                        com_x,
+                        com_y,
+                        com_vx,
+                        com_vy,
+                        pitch,
+                        roll,
+                        pitch_target,
+                        roll_target,
+                        pitch_torque,
+                        roll_torque,
+                        torque,
+                        torque_reward,
+                        momentum,
+                        momentum_reward,
+                        ball_yaw_rate,
+                        com_tilt_deg,
+                        reward,
+                        measurements["ca_x"],
+                        measurements["ca_y"],
+                        measurements["pv"],
+                        measurements["rv"],
+                        measurements["pa"],
+                        measurements["ra"],
+                        info["com_progress_reward"],
+                    ])
 
-    print(
-        f"Average survival: "
-        f"{np.mean(results):.1f} steps"
-    )
+                    # Print reward components every 10 steps
+                    if env.steps <= 200 and env.steps % 10 == 0:
+                        print(
+                            f"Episode={episode}, "
+                            f"Step={env.steps:4d}, "
+                            f"Torque={torque:.6f} N*m, "
+                            f"Momentum={momentum:.8f} kg*m^2/s, "
+                            f"TorqueReward={torque_reward:.4f}, "
+                            f"MomentumReward={momentum_reward:.4f}, "
+                            f"BallYawRate={ball_yaw_rate:+.4f} rad/s, "
+                            f"Reward={reward:.4f}"
+                        )
 
-    print(
-        f"Maximum survival: "
-        f"{np.max(results)} steps"
-    )
+                    if terminated or truncated:
+                        break
 
-    print(
-        f"Minimum survival: "
-        f"{np.min(results)} steps"
-    )
+                results.append(steps)
 
-    print(
-        f"{env.max_steps}-step completion: "
-        f"{sum(s >= env.max_steps for s in results)}/{len(results)}"
-    )
+                print(
+                    f"Episode {episode} ended: "
+                    f"steps={steps}, "
+                    f"reward={total_reward:.2f}"
+                )
 
-    print("Survival per episode:", results)
-    print("Evaluation data saved to evaluation.csv")
+        # Print evaluation summary
+        print("\n===== Evaluation Results =====")
 
-    env.close()
+        print(
+            f"Average survival: "
+            f"{np.mean(results):.1f} steps"
+        )
+
+        print(
+            f"Maximum survival: "
+            f"{np.max(results)} steps"
+        )
+
+        print(
+            f"Minimum survival: "
+            f"{np.min(results)} steps"
+        )
+
+        print(
+            f"{env.max_steps}-step completion: "
+            f"{sum(s >= env.max_steps for s in results)}/{len(results)}"
+        )
+
+        print("Survival per episode:", results)
+        print(f"Evaluation data saved to {args.csv}")
+
+    finally:
+        env.close()
 
 
 if __name__ == "__main__":
