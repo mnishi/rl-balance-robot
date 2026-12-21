@@ -32,31 +32,45 @@ def main():
         "--initial-roll-range",
         nargs="+",
         type=float,
-        default=[BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE],
         metavar="RAD",
-        help="Initial roll angle in radians: MAX or MIN MAX absolute bounds (default: 0.08)",
+        help="Override saved roll range with MAX or MIN MAX absolute bounds",
     )
+    parser.add_argument("--initial-yaw-range", type=float, metavar="RAD",
+                        help="Override the saved symmetric yaw range")
+    parser.add_argument("--observation-delay", type=float, metavar="SECONDS",
+                        help="Override the saved observation delay (default: 0.02)")
 
     args = parser.parse_args()
     if args.seed is not None and args.seed < 0:
         parser.error("--seed must be nonnegative")
-    if len(args.initial_roll_range) > 2:
+    if args.initial_roll_range is not None and len(args.initial_roll_range) not in (1, 2):
         parser.error("--initial-roll-range takes MAX or MIN MAX")
-    initial_roll_min = args.initial_roll_range[0] if len(args.initial_roll_range) == 2 else 0.0
-    initial_roll_max = args.initial_roll_range[-1]
-    if (
-        not all(map(math.isfinite, args.initial_roll_range))
-        or not 0 <= initial_roll_min <= initial_roll_max
-    ):
-        parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
     if args.model is None:
         args.model = BalanceEnv.default_model_path(BalanceEnv.DEFAULT_OBSERVATION)
 
     model = PPO.load(args.model)
+    saved_roll = getattr(model, "initial_roll_range",
+                         (0.0, BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE))
+    saved_yaw = getattr(model, "initial_yaw_range", BalanceEnv.DEFAULT_INITIAL_YAW_RANGE)
+    initial_roll_min, initial_roll_max = saved_roll
+    if args.initial_roll_range is not None:
+        initial_roll_min = args.initial_roll_range[0] if len(args.initial_roll_range) == 2 else 0.0
+        initial_roll_max = args.initial_roll_range[-1]
+    initial_yaw_range = saved_yaw if args.initial_yaw_range is None else args.initial_yaw_range
+    observation_delay = getattr(model, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY)
+    if args.observation_delay is not None:
+        observation_delay = args.observation_delay
+    if (not math.isfinite(initial_roll_min) or not math.isfinite(initial_roll_max)
+            or not 0 <= initial_roll_min <= initial_roll_max):
+        parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
+    if not math.isfinite(initial_yaw_range) or initial_yaw_range < 0:
+        parser.error("--initial-yaw-range must be finite and nonnegative")
     env = BalanceEnv(
         getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION),
         initial_roll_range=initial_roll_max,
         initial_roll_min=initial_roll_min,
+        initial_yaw_range=initial_yaw_range,
+        observation_delay=observation_delay,
         com_progress_scale=getattr(
             model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
         ),
@@ -83,6 +97,7 @@ def main():
                 f"Initial roll magnitude: {initial_roll_min:g} to "
                 f"{initial_roll_max:g} rad (random sign)"
             )
+        print(f"Initial yaw range: {-initial_yaw_range:g} to {initial_yaw_range:g} rad")
         print("Starting viewer...")
 
         # Simulation time per control step

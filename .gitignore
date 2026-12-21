@@ -1,6 +1,7 @@
 __pycache__
 checkpoints
 logs
+experiments/recovery_mass_search/work*/
 .png
 .csv
 /AGENTS.md

@@ -120,6 +120,8 @@ class RunMetadataCallback(BaseCallback):
     def __init__(
         self, selector, *, checkpoint_root, resume_from,
         initial_roll_min, initial_roll_max,
+        initial_yaw_range,
+        observation_delay,
     ):
         super().__init__()
         self.selector = selector
@@ -127,6 +129,8 @@ class RunMetadataCallback(BaseCallback):
         self.resume_from = resume_from
         self.initial_roll_min = initial_roll_min
         self.initial_roll_max = initial_roll_max
+        self.initial_yaw_range = initial_yaw_range
+        self.observation_delay = observation_delay
 
     def _on_training_start(self):
         log_dir = self.logger.get_dir()
@@ -146,6 +150,8 @@ class RunMetadataCallback(BaseCallback):
             "checkpoint_top_k": self.selector.top_k,
             "checkpoint_eval_seeds": [self.selector.seeds.start, self.selector.seeds.stop - 1],
             "initial_roll_range": [self.initial_roll_min, self.initial_roll_max],
+            "initial_yaw_range": self.initial_yaw_range,
+            "observation_delay": self.observation_delay,
         }
         with (run_dir / "training.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(settings) + "\n")
@@ -211,6 +217,13 @@ parser.add_argument(
     help="Initial roll angle in radians: MAX or MIN MAX absolute bounds (default: 0.01)"
 )
 parser.add_argument(
+    "--initial-yaw-range",
+    type=float,
+    default=BalanceEnv.DEFAULT_INITIAL_YAW_RANGE,
+    metavar="RAD",
+    help="Initial ball yaw angle sampled uniformly from -RAD to +RAD (default: 0)",
+)
+parser.add_argument(
     "--com-progress-scale",
     type=float,
     default=BalanceEnv.DEFAULT_COM_PROGRESS_SCALE,
@@ -218,6 +231,7 @@ parser.add_argument(
     help="COM distance change that saturates the progress reward (default: 0.05 m)",
 )
 BalanceEnv.add_observation_argument(parser)
+BalanceEnv.add_delay_argument(parser)
 args = parser.parse_args()
 if args.ent_coef is not None and (not math.isfinite(args.ent_coef) or args.ent_coef < 0):
     parser.error("--ent-coef must be finite and nonnegative")
@@ -231,8 +245,12 @@ initial_roll_min = args.initial_roll_range[0] if len(args.initial_roll_range) ==
 initial_roll_max = args.initial_roll_range[-1]
 if not all(map(math.isfinite, args.initial_roll_range)) or not 0 <= initial_roll_min <= initial_roll_max:
     parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
+if not math.isfinite(args.initial_yaw_range) or args.initial_yaw_range < 0:
+    parser.error("--initial-yaw-range must be finite and nonnegative")
 if not math.isfinite(args.com_progress_scale) or args.com_progress_scale <= 0:
     parser.error("--com-progress-scale must be finite and positive")
+if not math.isfinite(args.observation_delay) or args.observation_delay < 0:
+    parser.error("--observation-delay must be finite and nonnegative")
 net_arch = args.net_arch
 if net_arch is not None and min(net_arch) < 1:
     parser.error("--net-arch widths must be positive")
@@ -251,7 +269,9 @@ env = BalanceEnv(
     args.observation,
     initial_roll_range=initial_roll_max,
     initial_roll_min=initial_roll_min,
+    initial_yaw_range=args.initial_yaw_range,
     com_progress_scale=args.com_progress_scale,
+    observation_delay=args.observation_delay,
 )
 
 # Load an existing model or create a new one
@@ -309,6 +329,9 @@ else:
     reset_num_timesteps = True
 
 model.com_progress_scale = env.com_progress_scale
+model.initial_roll_range = (initial_roll_min, initial_roll_max)
+model.initial_yaw_range = args.initial_yaw_range
+model.observation_delay = env.observation_delay
 if args.ent_coef is not None:
     model.ent_coef = args.ent_coef
 
@@ -337,7 +360,9 @@ checkpoint_selector = TopCheckpointSelector(
         args.observation,
         initial_roll_range=initial_roll_max,
         initial_roll_min=initial_roll_min,
+        initial_yaw_range=args.initial_yaw_range,
         com_progress_scale=args.com_progress_scale,
+        observation_delay=args.observation_delay,
     ),
     top_k=args.top_checkpoints,
     first_seed=args.checkpoint_eval_seed,
@@ -350,6 +375,8 @@ training_callback = RunMetadataCallback(
     resume_from=str(args.resume_from) if branching else None,
     initial_roll_min=initial_roll_min,
     initial_roll_max=initial_roll_max,
+    initial_yaw_range=args.initial_yaw_range,
+    observation_delay=args.observation_delay,
 )
 print(
     f"Training for {TOTAL_TIMESTEPS:,} additional steps with "

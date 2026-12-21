@@ -16,14 +16,33 @@ class ModelSpecificationMismatch(ValueError):
     pass
 
 
-def evaluate_checkpoint(path, seeds):
+def evaluate_checkpoint(path, seeds, observation_delay_override=None):
     model = PPO.load(path, device="cpu")
     observation = getattr(model, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION)
     com_progress_scale = getattr(
         model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
     )
+    initial_roll_min, initial_roll_max = getattr(
+        model, "initial_roll_range",
+        (0.0, BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE),
+    )
+    initial_yaw_range = getattr(
+        model, "initial_yaw_range", BalanceEnv.DEFAULT_INITIAL_YAW_RANGE
+    )
+    observation_delay = getattr(
+        model, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY
+    )
+    if observation_delay_override is not None:
+        observation_delay = observation_delay_override
     try:
-        env = BalanceEnv(observation, com_progress_scale=com_progress_scale)
+        env = BalanceEnv(
+            observation,
+            initial_roll_range=initial_roll_max,
+            initial_roll_min=initial_roll_min,
+            initial_yaw_range=initial_yaw_range,
+            observation_delay=observation_delay,
+            com_progress_scale=com_progress_scale,
+        )
     except (TypeError, ValueError) as exc:
         raise ModelSpecificationMismatch(f"{path}: invalid stored observation {observation!r}") from exc
     lengths = []
@@ -69,9 +88,11 @@ def limit_worker_threads():
     torch.set_num_threads(1)
 
 
-def rank(pool, paths, seeds):
+def rank(pool, paths, seeds, observation_delay):
     results = []
-    for index, result in enumerate(pool.map(evaluate_checkpoint, paths, repeat(seeds)), 1):
+    for index, result in enumerate(pool.map(
+        evaluate_checkpoint, paths, repeat(seeds), repeat(observation_delay)
+    ), 1):
         results.append(result)
         if index % 50 == 0 or index == len(paths):
             print(f"  Evaluated {index}/{len(paths)}", flush=True)
@@ -99,6 +120,8 @@ def main():
     parser.add_argument("--episodes", type=int, default=90)
     parser.add_argument("--seed", type=int, default=200, help="First final evaluation seed")
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--observation-delay", type=float, metavar="SECONDS",
+                        help="Override saved delay (default: use model value or 0.02)")
     args = parser.parse_args()
     if min(args.top, args.screen_episodes, args.episodes, args.workers) < 1:
         parser.error("--top, --screen-episodes, --episodes and --workers must be positive")
@@ -106,6 +129,9 @@ def main():
         parser.error("--shortlist must be 0 or at least --top")
     if args.seed < args.screen_episodes:
         parser.error("--seed must be at least --screen-episodes")
+    if (args.observation_delay is not None
+            and (not math.isfinite(args.observation_delay) or args.observation_delay < 0)):
+        parser.error("--observation-delay must be finite and nonnegative")
 
     patterns = args.pattern or ["*.zip"]
     if args.run:
@@ -143,14 +169,15 @@ def main():
         if args.shortlist and len(paths) > args.shortlist:
             first_seed = args.seed - args.screen_episodes
             print(f"Screening with seeds {first_seed}–{args.seed - 1}.", flush=True)
-            screened = rank(pool, paths, range(first_seed, args.seed))
+            screened = rank(pool, paths, range(first_seed, args.seed), args.observation_delay)
             paths = [row[0] for row in screened[:args.shortlist]]
         print(
             f"Final evaluation of {len(paths)} checkpoints with seeds "
             f"{args.seed}–{args.seed + args.episodes - 1}.",
             flush=True,
         )
-        results = rank(pool, paths, range(args.seed, args.seed + args.episodes))
+        results = rank(pool, paths, range(args.seed, args.seed + args.episodes),
+                       args.observation_delay)
 
     displayed = results[:args.top]
     observation_width = max(len("Observation"), max(len(row[-1]) for row in displayed))

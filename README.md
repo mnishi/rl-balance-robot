@@ -2,7 +2,7 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Best complete evaluation reported so far:** A 128×128 policy using `cp cv rp` and COM progress scale 0.051 m averaged **2,000 of 2,000 steps** and completed **90 of 90 episodes**, with a mean reward of 1,458.43. The ranking covered 400 checkpoints from four runs, screened on seeds 196–199; its top 40 were evaluated on seeds 200–289. The best candidate was at 22,192,128 training steps. This was a deterministic simulation evaluation; it does not establish performance on physical hardware.
+> **Latest evaluation:** In a MuJoCo model with actuator gains and mass distribution adjusted toward the physical system, the top 128×128 policy using `cp cv rp` and COM progress scale 0.051 m, trained with initial roll magnitudes sampled from 0.03 to 0.06 rad, averaged **1,933.8 of 2,000 steps** and completed **75 of 90 episodes**, with a mean reward of 1,453.78. The ranking screened 100 checkpoints from `balance_ppo_128x128_cp_cv_rp_cps0p051_7` on seeds 196–199, then evaluated the top 40 on seeds 200–289. The top candidate was at 40,124,416 training steps. This was a deterministic simulation evaluation; it does not establish performance on physical hardware.
 
 ## Robot and Simulation
 
@@ -16,6 +16,8 @@ The MuJoCo model is defined in `balance.xml` and includes:
 **1-DOF refers to the number of controlled joints, not the number of physical degrees of freedom.** Because the contact body has a free joint, the robot can still translate, rotate, or lose contact with the ground.
 
 The physics timestep is **0.002 s (2 ms)**. The environment advances **five physics steps per policy action**, giving a **0.010 s (10 ms) control interval**. An episode is truncated at **2,000 policy steps (20 seconds)** unless it terminates earlier.
+
+Observations use a default **0.020 s (20 ms)** delay. The policy receives the state from two control steps earlier. `--observation-delay SECONDS` changes the delay for training, evaluation, checkpoint ranking, and viewer runs. Values must be nonnegative multiples of the 0.010 s control interval. Use `--observation-delay 0` for zero delay.
 
 ## Reinforcement Learning
 
@@ -89,7 +91,7 @@ The current environment terminates an episode when **any** of the following cond
 | --- | --- |
 | Absolute COM Y offset from the estimated contact point | Greater than **0.05 m** (5 cm) |
 | Supporting structure (`foot`) tilt from world vertical | Greater than **80°** |
-| Height of the `upper_body` body origin above the world ground plane | **0.05 m** (5 cm) or lower |
+| Height of the top endpoint of `upper_geom` above the world ground plane | **0.05 m** (5 cm) or lower |
 | Horizontal displacement of the `ball` body origin from its position at reset | Greater than **0.03 m** (3 cm), measured in world XY |
 
 The horizontal movement condition compares the ball body's current world XY position with its position at reset.
@@ -152,6 +154,11 @@ Use `0` to fix the initial roll angle at zero. With two values, such as
 `--initial-roll-range 0.08 0.15`, the magnitude is uniform between the two
 bounds and the sign is chosen with equal probability on each reset. Equal
 bounds set a fixed magnitude with a random sign.
+
+Use `--initial-yaw-range RAD` to sample the ball free-joint yaw uniformly from
+`-RAD` to `+RAD`. The default is zero. Training saves both initial angle ranges
+in the model. `evaluate.py` and `evaluate_viewer.py` use those saved ranges by
+default, and accept matching options to override them for a run.
 
 Use `--ent-coef COEF` to set the PPO entropy coefficient. New models default
 to `0`. Resuming uses the saved coefficient unless this option is supplied.
@@ -238,7 +245,7 @@ The current `train.py` writes its top-ranked update snapshots under
 `checkpoints/<TensorBoard run name>/`. Each run retains at most 100 selected
 snapshots by default. Its `training.jsonl` records each invocation's starting
 step, entropy coefficient, COM progress scale, retention and evaluation
-settings, source model when branching, and initial roll bounds. The final
+settings, source model when branching, and initial roll and yaw bounds. The final
 model ZIP is saved separately from these snapshots.
 
 ### Evaluate a trained model
@@ -347,6 +354,11 @@ roll actuator torque, gravity torque, angular momentum, and reward components.
 ├── evaluate_viewer.py      # Interactive MuJoCo visualization
 ├── plot_evaluation.py      # Evaluation plots
 ├── test_env.py             # Basic environment test
+├── experiments/
+│   └── recovery_mass_search/
+│       ├── baseline.xml     # 1-DOF baseline for mass-distribution trials
+│       ├── README.md        # Search method and current findings
+│       └── scripts/         # Search, validation, confirmation, and viewer tools
 ├── balance_ppo_*_cps*.zip  # Saved policies, when available
 ├── evaluation.csv          # Generated evaluation data
 ├── checkpoints/            # Top-ranked PPO update snapshots
@@ -354,6 +366,7 @@ roll actuator torque, gravity torque, angular momentum, and reward components.
 ```
 
 Generated models, CSV files, logs, and plots are created as needed and may not exist in a fresh checkout.
+Mass-search outputs under `experiments/recovery_mass_search/work*/` are generated artifacts and are excluded from version control.
 
 ## Current Limitations and Future Work
 

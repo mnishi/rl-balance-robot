@@ -102,6 +102,12 @@ def main():
         type=int,
         help="First episode seed for reset and stochastic actions. Subsequent seeds are consecutive.",
     )
+    parser.add_argument("--initial-roll-range", nargs="+", type=float, metavar="RAD",
+                        help="Override saved roll initialization with MAX or MIN MAX")
+    parser.add_argument("--initial-yaw-range", type=float, metavar="RAD",
+                        help="Override the saved symmetric yaw initialization range")
+    parser.add_argument("--observation-delay", type=float, metavar="SECONDS",
+                        help="Override the saved observation delay (default: 0.02)")
 
     parser.add_argument(
         "--csv",
@@ -117,6 +123,8 @@ def main():
         parser.error("--episodes must be at least 1")
     if args.seed is not None and args.seed < 0:
         parser.error("--seed must be nonnegative")
+    if args.initial_roll_range is not None and len(args.initial_roll_range) not in (1, 2):
+        parser.error("--initial-roll-range takes MAX or MIN MAX")
 
     if args.zero is not None:
         model = None
@@ -129,12 +137,41 @@ def main():
         com_progress_scale = getattr(
             model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
         )
+        saved_roll_range = getattr(
+            model, "initial_roll_range",
+            (0.0, BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE),
+        )
+        saved_yaw_range = getattr(
+            model, "initial_yaw_range", BalanceEnv.DEFAULT_INITIAL_YAW_RANGE
+        )
+        saved_delay = getattr(model, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY)
         print(f"Loading model: {model_path}")
         print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
 
     if model is None:
         com_progress_scale = BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
-    env = BalanceEnv(observation, com_progress_scale=com_progress_scale)
+        saved_roll_range = (0.0, BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE)
+        saved_yaw_range = BalanceEnv.DEFAULT_INITIAL_YAW_RANGE
+        saved_delay = BalanceEnv.DEFAULT_OBSERVATION_DELAY
+    if args.observation_delay is not None:
+        saved_delay = args.observation_delay
+    if args.initial_roll_range is not None:
+        saved_roll_range = (args.initial_roll_range[0], args.initial_roll_range[-1])
+        if (not all(map(np.isfinite, saved_roll_range))
+                or saved_roll_range[0] < 0 or saved_roll_range[1] < saved_roll_range[0]):
+            parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
+    if args.initial_yaw_range is not None:
+        saved_yaw_range = args.initial_yaw_range
+    if not np.isfinite(saved_yaw_range) or saved_yaw_range < 0:
+        parser.error("--initial-yaw-range must be finite and nonnegative")
+    env = BalanceEnv(
+        observation,
+        initial_roll_range=saved_roll_range[1],
+        initial_roll_min=saved_roll_range[0],
+        initial_yaw_range=saved_yaw_range,
+        observation_delay=saved_delay,
+        com_progress_scale=com_progress_scale,
+    )
     if args.csv is None:
         run_name = f"zero_{'_'.join(env.observation)}" if model is None else Path(model_path).stem
         if args.stochastic:

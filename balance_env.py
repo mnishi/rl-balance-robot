@@ -9,7 +9,9 @@ import numpy as np
 class BalanceEnv(gym.Env):
     DEFAULT_OBSERVATION = ("cp", "cv", "rp")
     DEFAULT_INITIAL_ROLL_RANGE = 0.08
+    DEFAULT_INITIAL_YAW_RANGE = 0.0
     DEFAULT_COM_PROGRESS_SCALE = 0.05
+    DEFAULT_OBSERVATION_DELAY = 0.02
     OBSERVATION_FIELDS = {
         "cp": "com_y",
         "cv": "com_vy",
@@ -22,7 +24,9 @@ class BalanceEnv(gym.Env):
     def __init__(
         self, observation=DEFAULT_OBSERVATION, *,
         initial_roll_range=DEFAULT_INITIAL_ROLL_RANGE, initial_roll_min=0.0,
+        initial_yaw_range=DEFAULT_INITIAL_YAW_RANGE,
         com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
+        observation_delay=DEFAULT_OBSERVATION_DELAY,
     ):
         super().__init__()
 
@@ -31,9 +35,15 @@ class BalanceEnv(gym.Env):
             raise ValueError(f"Invalid observation fields: {self.observation}")
         if not np.isfinite(com_progress_scale) or com_progress_scale <= 0:
             raise ValueError("com_progress_scale must be finite and positive")
+        if not np.isfinite(observation_delay) or observation_delay < 0:
+            raise ValueError("observation_delay must be finite and nonnegative")
         self.initial_roll_range = initial_roll_range
         self.initial_roll_min = initial_roll_min
+        if not np.isfinite(initial_yaw_range) or initial_yaw_range < 0:
+            raise ValueError("initial_yaw_range must be finite and nonnegative")
+        self.initial_yaw_range = float(initial_yaw_range)
         self.com_progress_scale = float(com_progress_scale)
+        self.observation_delay = float(observation_delay)
         self.model = mujoco.MjModel.from_xml_path("balance.xml")
         self.data = mujoco.MjData(self.model)
 
@@ -57,12 +67,20 @@ class BalanceEnv(gym.Env):
             mujoco.mjtObj.mjOBJ_BODY,
             "upper_body"
         )
+        self.upper_geom = mujoco.mj_name2id(
+            self.model,
+            mujoco.mjtObj.mjOBJ_GEOM,
+            "upper_geom"
+        )
 
         # Joint ID
         roll_joint = mujoco.mj_name2id(
             self.model,
             mujoco.mjtObj.mjOBJ_JOINT,
             "roll"
+        )
+        ball_free_joint = mujoco.mj_name2id(
+            self.model, mujoco.mjtObj.mjOBJ_JOINT, "ball_free"
         )
 
         # Actuator ID
@@ -75,6 +93,7 @@ class BalanceEnv(gym.Env):
         # Joint addresses
         self.roll_qpos = self.model.jnt_qposadr[roll_joint]
         self.roll_dof = self.model.jnt_dofadr[roll_joint]
+        self.ball_quat_qpos = self.model.jnt_qposadr[ball_free_joint] + 3
 
         # Action: Roll target angle
         self.action_space = spaces.Box(
@@ -94,6 +113,17 @@ class BalanceEnv(gym.Env):
         # Simulation settings
         self.max_angle = np.deg2rad(80.0)
         self.frame_skip = 5
+        self.observation_delay_steps = int(round(
+            self.observation_delay / (self.model.opt.timestep * self.frame_skip)
+        ))
+        if not np.isclose(
+            self.observation_delay,
+            self.observation_delay_steps * self.model.opt.timestep * self.frame_skip,
+            atol=1e-12,
+            rtol=0.0,
+        ):
+            raise ValueError("observation_delay must be a multiple of the control period")
+        self.observation_history = []
         self.max_steps = 2000
         self.steps = 0
 
@@ -122,6 +152,11 @@ class BalanceEnv(gym.Env):
             default=cls.DEFAULT_OBSERVATION,
             help="Observation fields in input order (default: cp cv rp)",
         )
+
+    @classmethod
+    def add_delay_argument(cls, parser):
+        parser.add_argument("--observation-delay", type=float, default=cls.DEFAULT_OBSERVATION_DELAY,
+                            metavar="SECONDS", help="Observation delay in seconds (default: 0.02)")
 
     def check_model_observation(self, model):
         model_observation = getattr(model, "observation_fields", self.DEFAULT_OBSERVATION)
@@ -197,6 +232,12 @@ class BalanceEnv(gym.Env):
     def get_obs(self):
         return self._observation_vector(self._measure_observation())
 
+    def _delayed_observation(self, values):
+        current = self._observation_vector(values)
+        self.observation_history.append(current)
+        index = max(0, len(self.observation_history) - 1 - self.observation_delay_steps)
+        return self.observation_history[index].copy()
+
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
 
@@ -213,6 +254,13 @@ class BalanceEnv(gym.Env):
             initial_roll = magnitude if self.np_random.integers(2) else -magnitude
         self.data.qpos[self.roll_qpos] = initial_roll
 
+        initial_yaw = self.np_random.uniform(-self.initial_yaw_range, self.initial_yaw_range)
+        mujoco.mju_euler2Quat(
+            self.data.qpos[self.ball_quat_qpos:self.ball_quat_qpos + 4],
+            np.array([0.0, 0.0, initial_yaw]),
+            "xyz",
+        )
+
         # Reset actuator target
         self.data.ctrl[self.roll_motor] = 0.0
 
@@ -227,9 +275,11 @@ class BalanceEnv(gym.Env):
         self.steps = 0
         self.prev_com_offset = None
         self.prev_com_velocity = None
+        self.observation_history = []
 
         values = self._measure_observation()
-        return self._observation_vector(values), {"measurements": values}
+        obs = self._delayed_observation(values)
+        return obs, {"measurements": values}
 
     def step(self, action):
         action = np.clip(
@@ -254,7 +304,7 @@ class BalanceEnv(gym.Env):
 
         previous_com_offset = self.prev_com_offset
         values = self._measure_observation()
-        obs = self._observation_vector(values)
+        obs = self._delayed_observation(values)
 
         com_position = self.data.subtree_com[self.ball]
         contact_point = self.get_contact_point()
@@ -297,8 +347,13 @@ class BalanceEnv(gym.Env):
         )
         reward = max(0.0, torque_reward * momentum_reward + com_progress_reward)
 
-        # Upper body height above the ground
-        upper_height = self.data.xpos[self.upper_body][2]
+        # Height of the upper weight's top endpoint above the ground.
+        upper_geom_rotation = self.data.geom_xmat[self.upper_geom].reshape(3, 3)
+        upper_tip = (
+            self.data.geom_xpos[self.upper_geom]
+            + upper_geom_rotation[:, 2] * self.model.geom_size[self.upper_geom, 1]
+        )
+        upper_tip_height = upper_tip[2]
         
         # Foot tilt angle
         foot_rotation = self.data.xmat[self.foot].reshape(3, 3)
@@ -314,12 +369,12 @@ class BalanceEnv(gym.Env):
         # Terminate if:
         # - COM offset exceeds 5 cm
         # - Foot tilts more than 80 degrees
-        # - Upper body height falls to 5 cm or below
+        # - Upper weight tip height falls to 5 cm or below
         # - Robot moves more than 3 cm from its initial position
         terminated = bool(
             com_offset > 0.05
             or foot_up < np.cos(np.deg2rad(80.0))
-            or upper_height <= 0.05
+            or upper_tip_height <= 0.05
             or travel_distance > 0.03
         )       
 
