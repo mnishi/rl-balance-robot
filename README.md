@@ -2,7 +2,7 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Latest evaluation:** In a MuJoCo model with actuator gains and mass distribution adjusted toward the physical system, the top 128×128 policy using `cp cv rp` and COM progress scale 0.051 m, trained with initial roll magnitudes sampled from 0.03 to 0.06 rad, averaged **1,933.8 of 2,000 steps** and completed **75 of 90 episodes**, with a mean reward of 1,453.78. The ranking screened 100 checkpoints from `balance_ppo_128x128_cp_cv_rp_cps0p051_7` on seeds 196–199, then evaluated the top 40 on seeds 200–289. The top candidate was at 40,124,416 training steps. This was a deterministic simulation evaluation; it does not establish performance on physical hardware.
+> **Latest comparison:** A 200-checkpoint comparison of H=2 policies with upper-tip velocity penalty weights 0 and 0.1 screened candidates on seeds 196–199, then evaluated the top 40 on seeds 200–289. All top 10 came from the 0.1-weight run. Its best candidate, at 47,235,072 training steps, averaged **1,615.5 of 2,000 steps**, completed **70 of 90 episodes**, and had a mean reward of 1,544.34. This is a survival-ranking result, not a measurement of vibration reduction; reward values also use different reward definitions. The earlier recorded best remains 1,933.8 mean steps and 75/90 completions. These are deterministic simulation evaluations, not evidence of physical-robot performance.
 
 ## Robot and Simulation
 
@@ -34,7 +34,7 @@ The policy receives a **3-dimensional** observation vector:
 | Roll joint angle | 1 | Relative angle of the actuated roll joint, in radians |
 | **Total** | **3** | |
 
-The available observation fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below.
+The available observation fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below. `--action-history` optionally appends the latest two applied normalized actions to the observation; the default remains off, so the default observation has three values and H=2 adds two more.
 
 ### Action Space
 
@@ -78,6 +78,18 @@ and its normalization scale defaults to 0.05 m. The scale can be set with
 R_com_progress = R_torque^2 * 100 * clip((abs(cp_prev) - abs(cp_now)) / com_progress_scale, -1, 1)
 R = max(0, R_torque * R_momentum + R_com_progress)
 ```
+
+The reward also subtracts a penalty for horizontal speed of the top endpoint
+of `upper_geom`:
+
+```text
+R_tip_velocity = tip_velocity_weight * (horizontal_tip_speed / tip_velocity_scale)^2
+```
+
+The default weight is `0.1` and the default speed scale is `0.1 m/s`. Set
+`--tip-velocity-weight` and `--tip-velocity-scale` during training to tune the
+penalty. Both values are stored with the policy, and evaluation restores them.
+The reward is floored at zero after subtracting the penalty.
 
 The contact point is currently **approximated** as a point one cylinder radius (0.02 m) below the `ball` body origin. This is not a measured MuJoCo contact location; it may become inaccurate when the cylinder tilts, moves, or leaves the ground.
 
@@ -149,14 +161,15 @@ python train.py 500000
 **Do not reuse an old policy without considering environment changes.** Changing the action scale from ±45° to ±80°, or changing the termination conditions, changes the learning problem even if observation and action dimensions remain the same. Keep earlier model files for comparison when starting a fresh experiment.
 
 Use `--initial-roll-range RAD` to sample the initial roll angle uniformly
-from `-RAD` to `+RAD` on each training reset. The training default is `0.01` radians.
+from `-RAD` to `+RAD` on each training reset. The training default is `0.005236` radians
+(about `0.3°`).
 Use `0` to fix the initial roll angle at zero. With two values, such as
 `--initial-roll-range 0.08 0.15`, the magnitude is uniform between the two
 bounds and the sign is chosen with equal probability on each reset. Equal
 bounds set a fixed magnitude with a random sign.
 
 Use `--initial-yaw-range RAD` to sample the ball free-joint yaw uniformly from
-`-RAD` to `+RAD`. The default is zero. Training saves both initial angle ranges
+`-RAD` to `+RAD`. The default is `0.0174533` radians (about `1°`). Training saves both initial angle ranges
 in the model. `evaluate.py` and `evaluate_viewer.py` use those saved ranges by
 default, and accept matching options to override them for a run.
 
@@ -272,6 +285,10 @@ includes COM Y offset and roll angle, along with their velocities and
 accelerations. Use `--seed 200 --episodes 90` to match the default final
 evaluation seeds in the checkpoint ranking. Summary statistics include average,
 maximum, and minimum survival duration and the number of completed episodes.
+Evaluation also writes a sibling `*_summary.csv` with per-episode tail-window
+ball-roll standard deviation, joint-roll standard deviation, upper-tip speed
+RMS, and action saturation ratio. Set `--summary-window-steps` to change the
+default 1,000-step window.
 Add `--stochastic` to sample actions from the trained policy. With `--seed`,
 the initial state and action samples can be reproduced. The default CSV for
 this mode is `evaluation_<model name>_stochastic.csv`.
@@ -308,6 +325,16 @@ four seeds and reevaluates the top 40 on seeds 200–289. It ranks models by mea
 episode length and reports the number of episodes that reached 2,000 steps.
 Use `--shortlist 0` to evaluate every matching checkpoint on the final seeds.
 
+#### H=2 velocity-penalty comparison
+
+A comparison of 200 H=2 checkpoints trained with velocity-penalty weights 0
+and 0.1 screened on seeds 196–199 and evaluated the top 40 on seeds 200–289.
+All 10 displayed candidates used weight 0.1. The best displayed checkpoint
+averaged 1,615.5 steps, reached more than 1,600 steps in 70/90 episodes, and
+completed 70/90 episodes. This suggests the penalty may help survival in this
+comparison. Checkpoint ranking does not measure upper-tip vibration, and mean
+reward is not directly comparable across the two reward definitions.
+
 ### View the robot in MuJoCo
 
 ```bash
@@ -317,10 +344,12 @@ python evaluate_viewer.py
 Use `--stochastic --seed 200` to watch the sampled policy actions from the
 same seed as the first episode of a matching numerical evaluation.
 Set the viewer's initial roll range in radians with the same one-bound or
-two-bound syntax as training. The viewer defaults to ±0.08 rad:
+two-bound syntax as training. New training runs default to ±0.005236 rad roll
+and ±0.0174533 rad yaw. A model's saved initial ranges remain the viewer default
+when that model contains them; pass these options to override them:
 
 ```bash
-python evaluate_viewer.py model.zip --initial-roll-range 0.02 0.03 --seed 42
+python evaluate_viewer.py model.zip --initial-roll-range 0.005236 --initial-yaw-range 0.0174533 --seed 42
 ```
 
 The viewer restores the model's observation order and displays the trained policy controlling the robot. Inspect whether the cylinder actually contacts the ground and whether the robot translates or tips over; the free joint does not enforce continuous ground contact.

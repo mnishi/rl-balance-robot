@@ -122,6 +122,7 @@ class RunMetadataCallback(BaseCallback):
         initial_roll_min, initial_roll_max,
         initial_yaw_range,
         observation_delay,
+        action_history_steps,
     ):
         super().__init__()
         self.selector = selector
@@ -131,6 +132,7 @@ class RunMetadataCallback(BaseCallback):
         self.initial_roll_max = initial_roll_max
         self.initial_yaw_range = initial_yaw_range
         self.observation_delay = observation_delay
+        self.action_history_steps = action_history_steps
 
     def _on_training_start(self):
         log_dir = self.logger.get_dir()
@@ -152,6 +154,9 @@ class RunMetadataCallback(BaseCallback):
             "initial_roll_range": [self.initial_roll_min, self.initial_roll_max],
             "initial_yaw_range": self.initial_yaw_range,
             "observation_delay": self.observation_delay,
+            "action_history_steps": self.action_history_steps,
+            "tip_velocity_weight": self.model.tip_velocity_weight,
+            "tip_velocity_scale": self.model.tip_velocity_scale,
         }
         with (run_dir / "training.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(settings) + "\n")
@@ -212,16 +217,18 @@ parser.add_argument(
     "--initial-roll-range",
     nargs="+",
     type=float,
-    default=[0.01],
+    default=[BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE],
     metavar="RAD",
-    help="Initial roll angle in radians: MAX or MIN MAX absolute bounds (default: 0.01)"
+    help=("Initial roll angle in radians: MAX or MIN MAX absolute bounds "
+          "(default: 0.005236, about 0.3 deg)")
 )
 parser.add_argument(
     "--initial-yaw-range",
     type=float,
     default=BalanceEnv.DEFAULT_INITIAL_YAW_RANGE,
     metavar="RAD",
-    help="Initial ball yaw angle sampled uniformly from -RAD to +RAD (default: 0)",
+    help=("Initial ball yaw angle sampled uniformly from -RAD to +RAD "
+          "(default: 0.0174533, about 1 deg)"),
 )
 parser.add_argument(
     "--com-progress-scale",
@@ -230,8 +237,23 @@ parser.add_argument(
     metavar="METERS",
     help="COM distance change that saturates the progress reward (default: 0.05 m)",
 )
+parser.add_argument(
+    "--tip-velocity-weight",
+    type=float,
+    default=BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT,
+    metavar="WEIGHT",
+    help="Penalty weight for horizontal upper-tip speed (default: 0.1)",
+)
+parser.add_argument(
+    "--tip-velocity-scale",
+    type=float,
+    default=BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE,
+    metavar="M_PER_S",
+    help="Upper-tip speed scale for the penalty (default: 0.1 m/s)",
+)
 BalanceEnv.add_observation_argument(parser)
 BalanceEnv.add_delay_argument(parser)
+BalanceEnv.add_action_history_argument(parser)
 args = parser.parse_args()
 if args.ent_coef is not None and (not math.isfinite(args.ent_coef) or args.ent_coef < 0):
     parser.error("--ent-coef must be finite and nonnegative")
@@ -249,6 +271,10 @@ if not math.isfinite(args.initial_yaw_range) or args.initial_yaw_range < 0:
     parser.error("--initial-yaw-range must be finite and nonnegative")
 if not math.isfinite(args.com_progress_scale) or args.com_progress_scale <= 0:
     parser.error("--com-progress-scale must be finite and positive")
+if not math.isfinite(args.tip_velocity_weight) or args.tip_velocity_weight < 0:
+    parser.error("--tip-velocity-weight must be finite and nonnegative")
+if not math.isfinite(args.tip_velocity_scale) or args.tip_velocity_scale <= 0:
+    parser.error("--tip-velocity-scale must be finite and positive")
 if not math.isfinite(args.observation_delay) or args.observation_delay < 0:
     parser.error("--observation-delay must be finite and nonnegative")
 net_arch = args.net_arch
@@ -262,6 +288,11 @@ if net_arch is not None:
 MODEL_PATH += "_" + "_".join(args.observation)
 scale_tag = format(args.com_progress_scale, ".12g").replace(".", "p").replace("-", "m")
 MODEL_PATH += f"_cps{scale_tag}"
+tip_weight_tag = format(args.tip_velocity_weight, ".12g").replace(".", "p").replace("-", "m")
+tip_scale_tag = format(args.tip_velocity_scale, ".12g").replace(".", "p").replace("-", "m")
+MODEL_PATH += f"_tvw{tip_weight_tag}_tvs{tip_scale_tag}"
+if args.action_history:
+    MODEL_PATH += "_ah2"
 resume_path = MODEL_PATH + ".zip"
 TOTAL_TIMESTEPS = args.timesteps
 
@@ -272,6 +303,9 @@ env = BalanceEnv(
     initial_yaw_range=args.initial_yaw_range,
     com_progress_scale=args.com_progress_scale,
     observation_delay=args.observation_delay,
+    tip_velocity_weight=args.tip_velocity_weight,
+    tip_velocity_scale=args.tip_velocity_scale,
+    action_history_steps=2 if args.action_history else 0,
 )
 
 # Load an existing model or create a new one
@@ -332,6 +366,9 @@ model.com_progress_scale = env.com_progress_scale
 model.initial_roll_range = (initial_roll_min, initial_roll_max)
 model.initial_yaw_range = args.initial_yaw_range
 model.observation_delay = env.observation_delay
+model.tip_velocity_weight = env.tip_velocity_weight
+model.tip_velocity_scale = env.tip_velocity_scale
+model.action_history_steps = env.action_history_steps
 if args.ent_coef is not None:
     model.ent_coef = args.ent_coef
 
@@ -363,6 +400,9 @@ checkpoint_selector = TopCheckpointSelector(
         initial_yaw_range=args.initial_yaw_range,
         com_progress_scale=args.com_progress_scale,
         observation_delay=args.observation_delay,
+        tip_velocity_weight=args.tip_velocity_weight,
+        tip_velocity_scale=args.tip_velocity_scale,
+        action_history_steps=env.action_history_steps,
     ),
     top_k=args.top_checkpoints,
     first_seed=args.checkpoint_eval_seed,
@@ -377,6 +417,7 @@ training_callback = RunMetadataCallback(
     initial_roll_max=initial_roll_max,
     initial_yaw_range=args.initial_yaw_range,
     observation_delay=args.observation_delay,
+    action_history_steps=env.action_history_steps,
 )
 print(
     f"Training for {TOTAL_TIMESTEPS:,} additional steps with "

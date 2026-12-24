@@ -108,6 +108,12 @@ def main():
                         help="Override the saved symmetric yaw initialization range")
     parser.add_argument("--observation-delay", type=float, metavar="SECONDS",
                         help="Override the saved observation delay (default: 0.02)")
+    parser.add_argument("--tip-velocity-weight", type=float, metavar="WEIGHT",
+                        help="Override the saved upper-tip speed penalty weight")
+    parser.add_argument("--tip-velocity-scale", type=float, metavar="M_PER_S",
+                        help="Override the saved upper-tip speed penalty scale")
+    parser.add_argument("--summary-window-steps", type=int, default=1000,
+                        help="Tail window for vibration summaries (default: 1000 steps)")
 
     parser.add_argument(
         "--csv",
@@ -121,6 +127,8 @@ def main():
         parser.error("--stochastic requires model evaluation")
     if args.episodes < 1:
         parser.error("--episodes must be at least 1")
+    if args.summary_window_steps < 1:
+        parser.error("--summary-window-steps must be positive")
     if args.seed is not None and args.seed < 0:
         parser.error("--seed must be nonnegative")
     if args.initial_roll_range is not None and len(args.initial_roll_range) not in (1, 2):
@@ -145,6 +153,13 @@ def main():
             model, "initial_yaw_range", BalanceEnv.DEFAULT_INITIAL_YAW_RANGE
         )
         saved_delay = getattr(model, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY)
+        saved_tip_weight = getattr(
+            model, "tip_velocity_weight", BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT
+        )
+        saved_tip_scale = getattr(
+            model, "tip_velocity_scale", BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
+        )
+        action_history_steps = getattr(model, "action_history_steps", 0)
         print(f"Loading model: {model_path}")
         print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
 
@@ -153,8 +168,15 @@ def main():
         saved_roll_range = (0.0, BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE)
         saved_yaw_range = BalanceEnv.DEFAULT_INITIAL_YAW_RANGE
         saved_delay = BalanceEnv.DEFAULT_OBSERVATION_DELAY
+        saved_tip_weight = BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT
+        saved_tip_scale = BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
+        action_history_steps = 0
     if args.observation_delay is not None:
         saved_delay = args.observation_delay
+    if args.tip_velocity_weight is not None:
+        saved_tip_weight = args.tip_velocity_weight
+    if args.tip_velocity_scale is not None:
+        saved_tip_scale = args.tip_velocity_scale
     if args.initial_roll_range is not None:
         saved_roll_range = (args.initial_roll_range[0], args.initial_roll_range[-1])
         if (not all(map(np.isfinite, saved_roll_range))
@@ -170,7 +192,10 @@ def main():
         initial_roll_min=saved_roll_range[0],
         initial_yaw_range=saved_yaw_range,
         observation_delay=saved_delay,
+        tip_velocity_weight=saved_tip_weight,
+        tip_velocity_scale=saved_tip_scale,
         com_progress_scale=com_progress_scale,
+        action_history_steps=action_history_steps,
     )
     if args.csv is None:
         run_name = f"zero_{'_'.join(env.observation)}" if model is None else Path(model_path).stem
@@ -200,9 +225,19 @@ def main():
         results = []
 
         # Open CSV file once for all episodes
-        with open(args.csv, "w", newline="") as csv_file:
+        summary_csv = Path(args.csv).with_name(
+            f"{Path(args.csv).stem}_summary.csv"
+        )
+        with open(args.csv, "w", newline="") as csv_file, \
+                summary_csv.open("w", newline="") as summary_file:
 
             writer = csv.writer(csv_file)
+            summary_writer = csv.writer(summary_file)
+            summary_writer.writerow([
+                "episode", "steps", "completed", "window_samples",
+                "ball_roll_std_deg", "joint_roll_std_deg",
+                "tip_speed_rms_m_s", "action_abs_gt_0p95_ratio",
+            ])
 
             writer.writerow([
                 "episode",
@@ -222,6 +257,8 @@ def main():
                 "roll_velocity",
                 "roll_acceleration",
                 "com_progress_reward",
+                "upper_tip_speed",
+                "upper_tip_velocity_penalty",
             ])
 
             for episode in range(1, args.episodes + 1):
@@ -232,6 +269,9 @@ def main():
                     torch.manual_seed(seed % (1 << 64))
                 total_reward = 0.0
                 steps = 0
+                vibration_samples = []
+                episode_terminated = False
+                episode_truncated = False
 
                 for step in range(env.max_steps):
 
@@ -264,6 +304,10 @@ def main():
 
                     measurements = info["measurements"]
                     com_y, com_vy, roll = (measurements[name] for name in env.DEFAULT_OBSERVATION)
+                    vibration_samples.append((
+                        measurements["ball_roll"], roll,
+                        info["upper_tip_speed"], float(clipped_action[0]),
+                    ))
 
                     # Get target angle
                     roll_target = float(
@@ -303,6 +347,8 @@ def main():
                         measurements["rv"],
                         measurements["ra"],
                         info["com_progress_reward"],
+                        info["upper_tip_speed"],
+                        info["upper_tip_velocity_penalty"],
                     ])
 
                     # Print reward components every 10 steps
@@ -318,14 +364,31 @@ def main():
                         )
 
                     if terminated or truncated:
+                        episode_terminated = bool(terminated)
+                        episode_truncated = bool(truncated)
                         break
 
                 results.append(steps)
 
+                tail = np.asarray(vibration_samples[-args.summary_window_steps:], dtype=float)
+                ball_roll_std_deg = float(np.degrees(np.std(tail[:, 0])))
+                joint_roll_std_deg = float(np.degrees(np.std(tail[:, 1])))
+                tip_speed_rms = float(np.sqrt(np.mean(tail[:, 2] ** 2)))
+                action_saturation_ratio = float(np.mean(np.abs(tail[:, 3]) > 0.95))
+                completed = episode_truncated and not episode_terminated
+                summary_writer.writerow([
+                    episode, steps, completed, len(tail), ball_roll_std_deg,
+                    joint_roll_std_deg, tip_speed_rms, action_saturation_ratio,
+                ])
+                summary_file.flush()
+
                 print(
                     f"Episode {episode} ended: "
-                    f"steps={steps}, "
-                    f"reward={total_reward:.2f}"
+                    f"steps={steps}, reward={total_reward:.2f}; "
+                    f"tail[{len(tail)}] ball_std={ball_roll_std_deg:.4f} deg, "
+                    f"joint_std={joint_roll_std_deg:.4f} deg, "
+                    f"tip_speed_rms={tip_speed_rms:.5f} m/s, "
+                    f"action_sat={action_saturation_ratio:.3%}"
                 )
 
         # Print evaluation summary
@@ -353,6 +416,7 @@ def main():
 
         print("Survival per episode:", results)
         print(f"Evaluation data saved to {args.csv}")
+        print(f"Vibration summaries saved to {summary_csv}")
 
     finally:
         env.close()

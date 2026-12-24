@@ -39,6 +39,10 @@ def main():
                         help="Override the saved symmetric yaw range")
     parser.add_argument("--observation-delay", type=float, metavar="SECONDS",
                         help="Override the saved observation delay (default: 0.02)")
+    parser.add_argument("--tip-velocity-weight", type=float, metavar="WEIGHT",
+                        help="Override the saved upper-tip speed penalty weight")
+    parser.add_argument("--tip-velocity-scale", type=float, metavar="M_PER_S",
+                        help="Override the saved upper-tip speed penalty scale")
 
     args = parser.parse_args()
     if args.seed is not None and args.seed < 0:
@@ -60,6 +64,16 @@ def main():
     observation_delay = getattr(model, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY)
     if args.observation_delay is not None:
         observation_delay = args.observation_delay
+    tip_velocity_weight = getattr(
+        model, "tip_velocity_weight", BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT
+    )
+    if args.tip_velocity_weight is not None:
+        tip_velocity_weight = args.tip_velocity_weight
+    tip_velocity_scale = getattr(
+        model, "tip_velocity_scale", BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
+    )
+    if args.tip_velocity_scale is not None:
+        tip_velocity_scale = args.tip_velocity_scale
     if (not math.isfinite(initial_roll_min) or not math.isfinite(initial_roll_max)
             or not 0 <= initial_roll_min <= initial_roll_max):
         parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
@@ -71,9 +85,12 @@ def main():
         initial_roll_min=initial_roll_min,
         initial_yaw_range=initial_yaw_range,
         observation_delay=observation_delay,
+        tip_velocity_weight=tip_velocity_weight,
+        tip_velocity_scale=tip_velocity_scale,
         com_progress_scale=getattr(
             model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
         ),
+        action_history_steps=getattr(model, "action_history_steps", 0),
     )
 
     try:

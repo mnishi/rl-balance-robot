@@ -34,6 +34,13 @@ def evaluate_checkpoint(path, seeds, observation_delay_override=None):
     )
     if observation_delay_override is not None:
         observation_delay = observation_delay_override
+    tip_velocity_weight = getattr(
+        model, "tip_velocity_weight", BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT
+    )
+    tip_velocity_scale = getattr(
+        model, "tip_velocity_scale", BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
+    )
+    action_history_steps = getattr(model, "action_history_steps", 0)
     try:
         env = BalanceEnv(
             observation,
@@ -41,7 +48,10 @@ def evaluate_checkpoint(path, seeds, observation_delay_override=None):
             initial_roll_min=initial_roll_min,
             initial_yaw_range=initial_yaw_range,
             observation_delay=observation_delay,
+            tip_velocity_weight=tip_velocity_weight,
+            tip_velocity_scale=tip_velocity_scale,
             com_progress_scale=com_progress_scale,
+            action_history_steps=action_history_steps,
         )
     except (TypeError, ValueError) as exc:
         raise ModelSpecificationMismatch(f"{path}: invalid stored observation {observation!r}") from exc
