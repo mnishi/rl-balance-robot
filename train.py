@@ -157,6 +157,12 @@ class RunMetadataCallback(BaseCallback):
             "action_history_steps": self.action_history_steps,
             "tip_velocity_weight": self.model.tip_velocity_weight,
             "tip_velocity_scale": self.model.tip_velocity_scale,
+            "tip_velocity_com_fade_strength": (
+                self.model.tip_velocity_com_fade_strength
+            ),
+            "tip_velocity_penalty_fade_distance": (
+                self.model.tip_velocity_penalty_fade_distance
+            ),
         }
         with (run_dir / "training.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(settings) + "\n")
@@ -220,7 +226,7 @@ parser.add_argument(
     default=[BalanceEnv.DEFAULT_INITIAL_ROLL_RANGE],
     metavar="RAD",
     help=("Initial roll angle in radians: MAX or MIN MAX absolute bounds "
-          "(default: 0.005236, about 0.3 deg)")
+          "(default: 0.034906585, about 2 deg)")
 )
 parser.add_argument(
     "--initial-yaw-range",
@@ -228,14 +234,14 @@ parser.add_argument(
     default=BalanceEnv.DEFAULT_INITIAL_YAW_RANGE,
     metavar="RAD",
     help=("Initial ball yaw angle sampled uniformly from -RAD to +RAD "
-          "(default: 0.0174533, about 1 deg)"),
+          "(default: 0, fixed at zero)"),
 )
 parser.add_argument(
     "--com-progress-scale",
     type=float,
     default=BalanceEnv.DEFAULT_COM_PROGRESS_SCALE,
     metavar="METERS",
-    help="COM distance change that saturates the progress reward (default: 0.05 m)",
+    help="COM distance change that saturates the progress reward (default: 0.051 m)",
 )
 parser.add_argument(
     "--tip-velocity-weight",
@@ -250,6 +256,13 @@ parser.add_argument(
     default=BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE,
     metavar="M_PER_S",
     help="Upper-tip speed scale for the penalty (default: 0.1 m/s)",
+)
+parser.add_argument(
+    "--tip-velocity-com-fade-strength",
+    type=float,
+    default=BalanceEnv.DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH,
+    metavar="STRENGTH",
+    help="COM-dependent fade strength for tip-speed penalty, from 0 (off) to 1 (full)",
 )
 BalanceEnv.add_observation_argument(parser)
 BalanceEnv.add_delay_argument(parser)
@@ -275,6 +288,9 @@ if not math.isfinite(args.tip_velocity_weight) or args.tip_velocity_weight < 0:
     parser.error("--tip-velocity-weight must be finite and nonnegative")
 if not math.isfinite(args.tip_velocity_scale) or args.tip_velocity_scale <= 0:
     parser.error("--tip-velocity-scale must be finite and positive")
+if (not math.isfinite(args.tip_velocity_com_fade_strength)
+        or not 0.0 <= args.tip_velocity_com_fade_strength <= 1.0):
+    parser.error("--tip-velocity-com-fade-strength must be in [0, 1]")
 if not math.isfinite(args.observation_delay) or args.observation_delay < 0:
     parser.error("--observation-delay must be finite and nonnegative")
 net_arch = args.net_arch
@@ -291,6 +307,9 @@ MODEL_PATH += f"_cps{scale_tag}"
 tip_weight_tag = format(args.tip_velocity_weight, ".12g").replace(".", "p").replace("-", "m")
 tip_scale_tag = format(args.tip_velocity_scale, ".12g").replace(".", "p").replace("-", "m")
 MODEL_PATH += f"_tvw{tip_weight_tag}_tvs{tip_scale_tag}"
+MODEL_PATH += "_tvfadecom0p05"
+com_fade_tag = format(args.tip_velocity_com_fade_strength, ".12g").replace(".", "p")
+MODEL_PATH += f"_tvcomfs{com_fade_tag}"
 if args.action_history:
     MODEL_PATH += "_ah2"
 resume_path = MODEL_PATH + ".zip"
@@ -305,6 +324,7 @@ env = BalanceEnv(
     observation_delay=args.observation_delay,
     tip_velocity_weight=args.tip_velocity_weight,
     tip_velocity_scale=args.tip_velocity_scale,
+    tip_velocity_com_fade_strength=args.tip_velocity_com_fade_strength,
     action_history_steps=2 if args.action_history else 0,
 )
 
@@ -368,6 +388,8 @@ model.initial_yaw_range = args.initial_yaw_range
 model.observation_delay = env.observation_delay
 model.tip_velocity_weight = env.tip_velocity_weight
 model.tip_velocity_scale = env.tip_velocity_scale
+model.tip_velocity_com_fade_strength = env.tip_velocity_com_fade_strength
+model.tip_velocity_penalty_fade_distance = env.tip_velocity_penalty_fade_distance
 model.action_history_steps = env.action_history_steps
 if args.ent_coef is not None:
     model.ent_coef = args.ent_coef
@@ -402,6 +424,7 @@ checkpoint_selector = TopCheckpointSelector(
         observation_delay=args.observation_delay,
         tip_velocity_weight=args.tip_velocity_weight,
         tip_velocity_scale=args.tip_velocity_scale,
+        tip_velocity_com_fade_strength=args.tip_velocity_com_fade_strength,
         action_history_steps=env.action_history_steps,
     ),
     top_k=args.top_checkpoints,

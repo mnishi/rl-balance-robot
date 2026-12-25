@@ -43,6 +43,8 @@ def main():
                         help="Override the saved upper-tip speed penalty weight")
     parser.add_argument("--tip-velocity-scale", type=float, metavar="M_PER_S",
                         help="Override the saved upper-tip speed penalty scale")
+    parser.add_argument("--tip-velocity-com-fade-strength", type=float, metavar="STRENGTH",
+                        help="Override the saved COM-dependent fade strength (0 to 1)")
 
     args = parser.parse_args()
     if args.seed is not None and args.seed < 0:
@@ -74,6 +76,15 @@ def main():
     )
     if args.tip_velocity_scale is not None:
         tip_velocity_scale = args.tip_velocity_scale
+    tip_velocity_com_fade_strength = getattr(
+        model, "tip_velocity_com_fade_strength",
+        BalanceEnv.LEGACY_TIP_VELOCITY_COM_FADE_STRENGTH,
+    )
+    if args.tip_velocity_com_fade_strength is not None:
+        tip_velocity_com_fade_strength = args.tip_velocity_com_fade_strength
+    if (not math.isfinite(tip_velocity_com_fade_strength)
+            or not 0.0 <= tip_velocity_com_fade_strength <= 1.0):
+        parser.error("--tip-velocity-com-fade-strength must be in [0, 1]")
     if (not math.isfinite(initial_roll_min) or not math.isfinite(initial_roll_max)
             or not 0 <= initial_roll_min <= initial_roll_max):
         parser.error("--initial-roll-range requires finite bounds with 0 <= MIN <= MAX")
@@ -87,6 +98,7 @@ def main():
         observation_delay=observation_delay,
         tip_velocity_weight=tip_velocity_weight,
         tip_velocity_scale=tip_velocity_scale,
+        tip_velocity_com_fade_strength=tip_velocity_com_fade_strength,
         com_progress_scale=getattr(
             model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE
         ),

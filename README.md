@@ -2,7 +2,7 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Latest comparison:** A 200-checkpoint comparison of H=2 policies with upper-tip velocity penalty weights 0 and 0.1 screened candidates on seeds 196–199, then evaluated the top 40 on seeds 200–289. All top 10 came from the 0.1-weight run. Its best candidate, at 47,235,072 training steps, averaged **1,615.5 of 2,000 steps**, completed **70 of 90 episodes**, and had a mean reward of 1,544.34. This is a survival-ranking result, not a measurement of vibration reduction; reward values also use different reward definitions. The earlier recorded best remains 1,933.8 mean steps and 75/90 completions. These are deterministic simulation evaluations, not evidence of physical-robot performance.
+> **Latest comparison:** H=2 policies with COM fade strengths 0.1 and 0.2 contributed 200 checkpoints. All checkpoints were screened on seeds 196–199, then the top 40 were evaluated on seeds 200–289. The best displayed candidate came from the 0.1 run at 28,958,720 training steps: **1,963.1 mean steps**, **88/90 episodes over 1,600 steps**, **88/90 completed**, and mean reward **1,737.36**. This is a survival-ranking result, not a measurement of vibration reduction. These are deterministic simulation evaluations, not evidence of physical-robot performance.
 
 ## Robot and Simulation
 
@@ -71,25 +71,34 @@ R_momentum = 1 / (1 + (abs(H_x) / 0.001)^2)
 The change in the absolute COM Y offset adds a reward for movement toward the
 contact point and a penalty for movement away from it. The first control step
 uses the reset offset as its reference. The current COM progress weight is 100,
-and its normalization scale defaults to 0.05 m. The scale can be set with
+and its normalization scale defaults to 0.051 m. The scale can be set with
 `--com-progress-scale`. The combined per-step reward is:
 
 ```text
 R_com_progress = R_torque^2 * 100 * clip((abs(cp_prev) - abs(cp_now)) / com_progress_scale, -1, 1)
-R = max(0, R_torque * R_momentum + R_com_progress)
+R = max(0, R_torque * R_momentum + R_com_progress - R_tip_velocity)
 ```
 
 The reward also subtracts a penalty for horizontal speed of the top endpoint
-of `upper_geom`:
+of `upper_geom`. The penalty fades quadratically as the absolute COM offset
+from the estimated contact point grows toward the 0.05 m termination threshold:
 
 ```text
-R_tip_velocity = tip_velocity_weight * (horizontal_tip_speed / tip_velocity_scale)^2
+com_fade = max(0, 1 - abs(com_offset) / 0.05)^2
+penalty_factor = 1 - tip_velocity_com_fade_strength * (1 - com_fade)
+R_tip_velocity = tip_velocity_weight * penalty_factor * (horizontal_tip_speed / tip_velocity_scale)^2
 ```
 
 The default weight is `0.1` and the default speed scale is `0.1 m/s`. Set
 `--tip-velocity-weight` and `--tip-velocity-scale` during training to tune the
 penalty. Both values are stored with the policy, and evaluation restores them.
-The reward is floored at zero after subtracting the penalty.
+The default fade strength is `0.1`. Set `--tip-velocity-com-fade-strength`
+between 0 and 1 to
+control the fade. At strength `1`, the penalty factor is 1 at zero COM offset,
+0.25 at 0.025 m, and 0 at 0.05 m. Evaluation CSVs include the factor and
+resulting penalty. New training run names encode the fade strength so they do
+not resume models trained with a different penalty rule. The reward is floored
+at zero after subtracting the penalty.
 
 The contact point is currently **approximated** as a point one cylinder radius (0.02 m) below the `ball` body origin. This is not a measured MuJoCo contact location; it may become inaccurate when the cylinder tilts, moves, or leaves the ground.
 
@@ -156,20 +165,20 @@ Or specify the additional training steps:
 python train.py 500000
 ```
 
-`train.py` resumes the matching model if it exists or creates a new PPO model. With the default options it saves to `balance_ppo_cp_cv_rp_cps0p05.zip`. Resuming preserves the cumulative training-step counter. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
+`train.py` resumes the matching model if it exists or creates a new PPO model. With the default options it saves to `balance_ppo_cp_cv_rp_cps0p051.zip`. Resuming preserves the cumulative training-step counter. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
 
 **Do not reuse an old policy without considering environment changes.** Changing the action scale from ±45° to ±80°, or changing the termination conditions, changes the learning problem even if observation and action dimensions remain the same. Keep earlier model files for comparison when starting a fresh experiment.
 
 Use `--initial-roll-range RAD` to sample the initial roll angle uniformly
-from `-RAD` to `+RAD` on each training reset. The training default is `0.005236` radians
-(about `0.3°`).
+from `-RAD` to `+RAD` on each training reset. The training default is
+`0.034906585` radians (about `2°`).
 Use `0` to fix the initial roll angle at zero. With two values, such as
 `--initial-roll-range 0.08 0.15`, the magnitude is uniform between the two
 bounds and the sign is chosen with equal probability on each reset. Equal
 bounds set a fixed magnitude with a random sign.
 
 Use `--initial-yaw-range RAD` to sample the ball free-joint yaw uniformly from
-`-RAD` to `+RAD`. The default is `0.0174533` radians (about `1°`). Training saves both initial angle ranges
+`-RAD` to `+RAD`. The default is `0`, which fixes initial yaw at zero. Training saves both initial angle ranges
 in the model. `evaluate.py` and `evaluate_viewer.py` use those saved ranges by
 default, and accept matching options to override them for a run.
 
@@ -180,9 +189,9 @@ overrides the saved value for the continued run. It controls policy entropy
 pressure and does not directly set the policy's action standard deviation.
 
 Use `--com-progress-scale METERS` to set the COM distance change that saturates
-the progress reward. It must be positive and finite; the default is `0.05` m.
-The scale is encoded in model, log, and checkpoint names. The default `0.05`
-uses the `cps0p05` suffix; `--com-progress-scale 0.025` uses `cps0p025`.
+the progress reward. It must be positive and finite; the default is `0.051` m.
+The scale is encoded in model, log, and checkpoint names. The default `0.051`
+uses the `cps0p051` suffix; `--com-progress-scale 0.025` uses `cps0p025`.
 Different scale values therefore use separate model files and can be trained
 at the same time. Evaluation and checkpoint ranking restore the saved scale.
 
@@ -217,16 +226,16 @@ python train.py 200000 --resume-from /path/to/checkpoint.zip --net-arch 128 128 
 `--net-arch WIDTH [WIDTH ...]` takes one positive width per hidden layer,
 in order from input to output. The policy and value networks use the same widths.
 Omit the option to use PPO's default architecture. With standard observations,
-the prefix for `--net-arch 128 128` is `balance_ppo_128x128_cp_cv_rp_cps0p05`.
+the prefix for `--net-arch 128 128` is `balance_ppo_128x128_cp_cv_rp_cps0p051`.
 
 ```bash
 python train.py 26706080 --net-arch 128 128 128 --seed 42
 ```
 
 This trains a 128×128×128 policy and value network. The final model is
-`balance_ppo_128x128x128_cp_cv_rp_cps0p05.zip`, selected checkpoints use the
-`checkpoints/balance_ppo_128x128x128_cp_cv_rp_cps0p05_` prefix, and TensorBoard
-uses `logs/balance_ppo_128x128x128_cp_cv_rp_cps0p05_1/` for the first run.
+`balance_ppo_128x128x128_cp_cv_rp_cps0p051.zip`, selected checkpoints use the
+`checkpoints/balance_ppo_128x128x128_cp_cv_rp_cps0p051_` prefix, and TensorBoard
+uses `logs/balance_ppo_128x128x128_cp_cv_rp_cps0p051_1/` for the first run.
 
 To train the tapered 129×86×62 architecture with the same 34,307 parameters
 as 128×128:
@@ -236,7 +245,7 @@ python train.py 26706080 --net-arch 129 86 62 --seed 42
 ```
 
 The model, checkpoints, and TensorBoard runs use the prefix
-`balance_ppo_129x86x62_cp_cv_rp_cps0p05`.
+`balance_ppo_129x86x62_cp_cv_rp_cps0p051`.
 
 ### Choose the observations
 
@@ -333,7 +342,19 @@ All 10 displayed candidates used weight 0.1. The best displayed checkpoint
 averaged 1,615.5 steps, reached more than 1,600 steps in 70/90 episodes, and
 completed 70/90 episodes. This suggests the penalty may help survival in this
 comparison. Checkpoint ranking does not measure upper-tip vibration, and mean
-reward is not directly comparable across the two reward definitions.
+reward is not directly comparable across the two reward definitions. These
+runs used the constant-weight penalty with fade strength 0; they do not
+evaluate positive fade strengths.
+
+#### H=2 COM-fade-strength comparison
+
+Two runs with COM fade strengths 0.1 and 0.2 contributed 200 checkpoints.
+All were screened on seeds 196–199 and the top 40 were evaluated on seeds
+200–289. The best displayed candidate came from the 0.1 run at 28,958,720
+training steps: 1,963.1 mean steps, more than 1,600 steps in 88/90 episodes,
+88/90 completions, and mean reward 1,737.36. This ranking measures survival,
+not vibration, and does not establish that strength 0.1 is generally better
+than 0.2.
 
 ### View the robot in MuJoCo
 
@@ -344,12 +365,12 @@ python evaluate_viewer.py
 Use `--stochastic --seed 200` to watch the sampled policy actions from the
 same seed as the first episode of a matching numerical evaluation.
 Set the viewer's initial roll range in radians with the same one-bound or
-two-bound syntax as training. New training runs default to ±0.005236 rad roll
-and ±0.0174533 rad yaw. A model's saved initial ranges remain the viewer default
+two-bound syntax as training. New training runs default to ±0.034906585 rad roll
+and 0 rad yaw. A model's saved initial ranges remain the viewer default
 when that model contains them; pass these options to override them:
 
 ```bash
-python evaluate_viewer.py model.zip --initial-roll-range 0.005236 --initial-yaw-range 0.0174533 --seed 42
+python evaluate_viewer.py model.zip --initial-roll-range 0.034906585 --initial-yaw-range 0 --seed 42
 ```
 
 The viewer restores the model's observation order and displays the trained policy controlling the robot. Inspect whether the cylinder actually contacts the ground and whether the robot translates or tips over; the free joint does not enforce continuous ground contact.

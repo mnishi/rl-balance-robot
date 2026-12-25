@@ -60,9 +60,13 @@ python train.py 50000000 --net-arch 128 128 --observation cp cv rp \
 
 `evaluate.py` writes per-step data to its usual CSV and episode tail-window vibration summaries to a sibling `*_summary.csv`. The default summary window is the final 1,000 steps and includes ball-roll standard deviation, joint-roll standard deviation, upper-tip speed RMS, and the fraction of actions with absolute value above 0.95.
 
+The COM-dependent fade is controlled by `--tip-velocity-com-fade-strength` (default `0.1`). Set it to `0` to keep the configured tip-speed penalty constant across COM offsets; values between 0 and 1 interpolate between no fade and the full quadratic fade. The value is saved with the model and restored for evaluation.
+
+Two H=2 runs with fade strengths 0.1 and 0.2 yielded 200 checkpoints. After screening all checkpoints on seeds 196–199, the top 40 were evaluated on seeds 200–289. The best displayed candidate came from the 0.1 run at 28,958,720 training steps, with 1,963.1 mean steps, 88/90 episodes over 1,600 steps, 88/90 completions, and mean reward 1,737.36. This ranking measures survival rather than vibration and does not establish a general advantage of strength 0.1 over 0.2.
+
 ## H=2 PPO velocity-penalty ranking
 
-The two H=2 runs with `cp cv rp` and COM progress scale 0.051 m, using upper-tip velocity penalty weights 0 and 0.1, produced 200 checkpoints in total. The ranking screened all 200 on seeds 196–199 and evaluated the top 40 on seeds 200–289. All 10 displayed finalists came from the 0.1-weight run. Its leading checkpoint (47,235,072 training steps) averaged 1,615.5 steps, exceeded 1,600 steps in 70/90 episodes, completed 70/90 episodes, and had mean reward 1,544.34. This favors the penalty run for survival in this ranking, but the table does not measure tip vibration. Mean rewards are not directly comparable because the reward functions differ. This candidate also remains below the earlier recorded best of 1,933.8 mean steps and 75/90 completions.
+The two H=2 runs with `cp cv rp` and COM progress scale 0.051 m, using upper-tip velocity penalty weights 0 and 0.1, produced 200 checkpoints in total. The ranking screened all 200 on seeds 196–199 and evaluated the top 40 on seeds 200–289. All 10 displayed finalists came from the 0.1-weight run. Its leading checkpoint (47,235,072 training steps) averaged 1,615.5 steps, exceeded 1,600 steps in 70/90 episodes, completed 70/90 episodes, and had mean reward 1,544.34. This favors the penalty run for survival in this ranking, but the table does not measure tip vibration. Mean rewards are not directly comparable because the reward functions differ. These runs used the prior constant-weight penalty, before the COM-offset fade described in the project README. This candidate also remains below the earlier recorded best of 1,933.8 mean steps and 75/90 completions.
 
 ## 20 ms delayed-observation screening
 

@@ -112,6 +112,8 @@ def main():
                         help="Override the saved upper-tip speed penalty weight")
     parser.add_argument("--tip-velocity-scale", type=float, metavar="M_PER_S",
                         help="Override the saved upper-tip speed penalty scale")
+    parser.add_argument("--tip-velocity-com-fade-strength", type=float, metavar="STRENGTH",
+                        help="Override the saved COM-dependent fade strength (0 to 1)")
     parser.add_argument("--summary-window-steps", type=int, default=1000,
                         help="Tail window for vibration summaries (default: 1000 steps)")
 
@@ -159,6 +161,10 @@ def main():
         saved_tip_scale = getattr(
             model, "tip_velocity_scale", BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
         )
+        saved_tip_fade_strength = getattr(
+            model, "tip_velocity_com_fade_strength",
+            BalanceEnv.LEGACY_TIP_VELOCITY_COM_FADE_STRENGTH,
+        )
         action_history_steps = getattr(model, "action_history_steps", 0)
         print(f"Loading model: {model_path}")
         print(f"Evaluation mode: {'stochastic' if args.stochastic else 'deterministic'}")
@@ -170,6 +176,7 @@ def main():
         saved_delay = BalanceEnv.DEFAULT_OBSERVATION_DELAY
         saved_tip_weight = BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT
         saved_tip_scale = BalanceEnv.DEFAULT_TIP_VELOCITY_SCALE
+        saved_tip_fade_strength = BalanceEnv.DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH
         action_history_steps = 0
     if args.observation_delay is not None:
         saved_delay = args.observation_delay
@@ -177,6 +184,11 @@ def main():
         saved_tip_weight = args.tip_velocity_weight
     if args.tip_velocity_scale is not None:
         saved_tip_scale = args.tip_velocity_scale
+    if args.tip_velocity_com_fade_strength is not None:
+        saved_tip_fade_strength = args.tip_velocity_com_fade_strength
+    if (not np.isfinite(saved_tip_fade_strength)
+            or not 0.0 <= saved_tip_fade_strength <= 1.0):
+        parser.error("--tip-velocity-com-fade-strength must be in [0, 1]")
     if args.initial_roll_range is not None:
         saved_roll_range = (args.initial_roll_range[0], args.initial_roll_range[-1])
         if (not all(map(np.isfinite, saved_roll_range))
@@ -194,6 +206,7 @@ def main():
         observation_delay=saved_delay,
         tip_velocity_weight=saved_tip_weight,
         tip_velocity_scale=saved_tip_scale,
+        tip_velocity_com_fade_strength=saved_tip_fade_strength,
         com_progress_scale=com_progress_scale,
         action_history_steps=action_history_steps,
     )
@@ -258,6 +271,7 @@ def main():
                 "roll_acceleration",
                 "com_progress_reward",
                 "upper_tip_speed",
+                "upper_tip_velocity_penalty_factor",
                 "upper_tip_velocity_penalty",
             ])
 
@@ -348,6 +362,7 @@ def main():
                         measurements["ra"],
                         info["com_progress_reward"],
                         info["upper_tip_speed"],
+                        info["upper_tip_velocity_penalty_factor"],
                         info["upper_tip_velocity_penalty"],
                     ])
 

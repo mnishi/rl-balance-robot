@@ -8,12 +8,15 @@ import numpy as np
 
 class BalanceEnv(gym.Env):
     DEFAULT_OBSERVATION = ("cp", "cv", "rp")
-    DEFAULT_INITIAL_ROLL_RANGE = 0.005236
-    DEFAULT_INITIAL_YAW_RANGE = 0.0174533
-    DEFAULT_COM_PROGRESS_SCALE = 0.05
+    DEFAULT_INITIAL_ROLL_RANGE = 0.034906585
+    DEFAULT_INITIAL_YAW_RANGE = 0.0
+    COM_OFFSET_TERMINATION_THRESHOLD = 0.05
+    DEFAULT_COM_PROGRESS_SCALE = 0.051
     DEFAULT_OBSERVATION_DELAY = 0.02
     DEFAULT_TIP_VELOCITY_WEIGHT = 0.1
     DEFAULT_TIP_VELOCITY_SCALE = 0.1
+    DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH = 0.1
+    LEGACY_TIP_VELOCITY_COM_FADE_STRENGTH = 0.0
     OBSERVATION_FIELDS = {
         "cp": "com_y",
         "cv": "com_vy",
@@ -29,6 +32,7 @@ class BalanceEnv(gym.Env):
         initial_yaw_range=DEFAULT_INITIAL_YAW_RANGE,
         tip_velocity_weight=DEFAULT_TIP_VELOCITY_WEIGHT,
         tip_velocity_scale=DEFAULT_TIP_VELOCITY_SCALE,
+        tip_velocity_com_fade_strength=DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH,
         com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
         observation_delay=DEFAULT_OBSERVATION_DELAY,
         action_history_steps=0,
@@ -55,8 +59,13 @@ class BalanceEnv(gym.Env):
             raise ValueError("tip_velocity_weight must be finite and nonnegative")
         if not np.isfinite(tip_velocity_scale) or tip_velocity_scale <= 0:
             raise ValueError("tip_velocity_scale must be finite and positive")
+        if (not np.isfinite(tip_velocity_com_fade_strength)
+                or not 0.0 <= tip_velocity_com_fade_strength <= 1.0):
+            raise ValueError("tip_velocity_com_fade_strength must be in [0, 1]")
         self.tip_velocity_weight = float(tip_velocity_weight)
         self.tip_velocity_scale = float(tip_velocity_scale)
+        self.tip_velocity_com_fade_strength = float(tip_velocity_com_fade_strength)
+        self.tip_velocity_penalty_fade_distance = self.COM_OFFSET_TERMINATION_THRESHOLD
         self.com_progress_scale = float(com_progress_scale)
         self.observation_delay = float(observation_delay)
         self.model = mujoco.MjModel.from_xml_path("balance.xml")
@@ -420,7 +429,14 @@ class BalanceEnv(gym.Env):
         com_progress_reward = torque_reward ** 2 * self.com_progress_weight * np.clip(
             com_progress / self.com_progress_scale, -1.0, 1.0
         )
-        tip_velocity_penalty = self.tip_velocity_weight * (
+        com_fade_factor = max(
+            0.0,
+            1.0 - com_offset / self.tip_velocity_penalty_fade_distance,
+        ) ** 2
+        tip_velocity_penalty_factor = 1.0 - self.tip_velocity_com_fade_strength * (
+            1.0 - com_fade_factor
+        )
+        tip_velocity_penalty = self.tip_velocity_weight * tip_velocity_penalty_factor * (
             tip_speed / self.tip_velocity_scale
         ) ** 2
         reward = max(
@@ -449,7 +465,7 @@ class BalanceEnv(gym.Env):
         # - Upper weight tip height falls to 5 cm or below
         # - Robot moves more than 3 cm from its initial position
         terminated = bool(
-            com_offset > 0.05
+            com_offset > self.COM_OFFSET_TERMINATION_THRESHOLD
             or foot_up < np.cos(np.deg2rad(80.0))
             or upper_tip_height <= 0.05
             or travel_distance > 0.03
@@ -468,6 +484,7 @@ class BalanceEnv(gym.Env):
                 "measurements": values,
                 "com_progress_reward": float(com_progress_reward),
                 "upper_tip_speed": tip_speed,
+                "upper_tip_velocity_penalty_factor": float(tip_velocity_penalty_factor),
                 "upper_tip_velocity_penalty": float(tip_velocity_penalty),
             }
         )
