@@ -2,7 +2,7 @@
 
 This project investigates reinforcement learning for balancing an intentionally unstable robot in MuJoCo. The current experiment uses a **cylindrical ground-contact element** and **one actuated roll joint**. The aim is to learn dynamic balance by reducing both the gravitational moment about an estimated contact point and the system's angular momentum.
 
-> **Latest comparison:** H=2 policies with COM fade strengths 0.1 and 0.2 contributed 200 checkpoints. All checkpoints were screened on seeds 196–199, then the top 40 were evaluated on seeds 200–289. The best displayed candidate came from the 0.1 run at 28,958,720 training steps: **1,963.1 mean steps**, **88/90 episodes over 1,600 steps**, **88/90 completed**, and mean reward **1,737.36**. This is a survival-ranking result, not a measurement of vibration reduction. These are deterministic simulation evaluations, not evidence of physical-robot performance.
+> **Latest comparison:** The H=2 run `balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2_1` screened 100 checkpoints on seeds 196–199; the top 40 were evaluated on seeds 200–289. Its top candidate, at 41,334,784 training steps, scored **2,000.0 mean steps**, **90/90 episodes over 1,600 steps**, **90/90 completed**, and mean reward **1,954.14**. This is a survival-ranking result among the 40 final-evaluation candidates, not a measurement of vibration reduction. The evaluation is deterministic simulation, not evidence of physical-robot performance.
 
 ## Robot and Simulation
 
@@ -35,7 +35,7 @@ The policy receives a **5-dimensional** observation vector by default:
 | Action history (H=2) | 2 | Last two applied normalized actions (enabled by default) |
 | **Total with default settings** | **5** | |
 
-The available state fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below. By default, the observation appends the last two applied normalized actions (H=2). Use `--no-action-history` for the three state fields alone.
+The three sensor-observation fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below. By default, the observation appends the last two applied normalized actions (H=2). Use `--no-action-history` for the three sensor-observation fields alone.
 
 ### Action Space
 
@@ -351,7 +351,7 @@ Use `--shortlist 0` to evaluate every matching checkpoint on the final seeds.
 
 #### H=2 velocity-penalty comparison
 
-A comparison of 200 H=2 checkpoints trained with velocity-penalty weights 0
+Historical comparison, before the COM-linked fade run below: 200 H=2 checkpoints trained with velocity-penalty weights 0
 and 0.1 screened on seeds 196–199 and evaluated the top 40 on seeds 200–289.
 All 10 displayed candidates used weight 0.1. The best displayed checkpoint
 averaged 1,615.5 steps, reached more than 1,600 steps in 70/90 episodes, and
@@ -361,15 +361,9 @@ reward is not directly comparable across the two reward definitions. These
 runs used the constant-weight penalty with fade strength 0; they do not
 evaluate positive fade strengths.
 
-#### H=2 COM-fade-strength comparison
+#### Latest H=2 COM-faded velocity-penalty result
 
-Two runs with COM fade strengths 0.1 and 0.2 contributed 200 checkpoints.
-All were screened on seeds 196–199 and the top 40 were evaluated on seeds
-200–289. The best displayed candidate came from the 0.1 run at 28,958,720
-training steps: 1,963.1 mean steps, more than 1,600 steps in 88/90 episodes,
-88/90 completions, and mean reward 1,737.36. This ranking measures survival,
-not vibration, and does not establish that strength 0.1 is generally better
-than 0.2.
+The run `balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2_1` has COM progress scale 0.051 m, tip-velocity penalty weight 0.115, speed scale 0.1 m/s, COM-linked fade distance 0.05 m and fade strength 0.1. It screened 100 checkpoints on seeds 196–199 and evaluated the top 40 on seeds 200–289. Rank 1 was `checkpoints/balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2_1/balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2_41334784_steps.zip`: **2,000.0 mean steps**, **90/90 over 1,600 steps**, **90/90 completed**, and **1,954.14 mean reward**. This is a survival ranking among the 40 final-evaluation candidates, not a vibration measurement or evidence of physical-robot performance.
 
 ### View the robot in MuJoCo
 
