@@ -184,7 +184,8 @@ parser.add_argument(
     nargs="+",
     type=int,
     metavar="WIDTH",
-    help="One or more positive hidden layer widths, in order from input to output"
+    default=list(BalanceEnv.DEFAULT_NET_ARCH),
+    help="One or more positive hidden layer widths, in order from input to output (default: 128 128)"
 )
 parser.add_argument(
     "--resume-from",
@@ -248,7 +249,7 @@ parser.add_argument(
     type=float,
     default=BalanceEnv.DEFAULT_TIP_VELOCITY_WEIGHT,
     metavar="WEIGHT",
-    help="Penalty weight for horizontal upper-tip speed (default: 0.1)",
+    help="Penalty weight for horizontal upper-tip speed (default: 0.115)",
 )
 parser.add_argument(
     "--tip-velocity-scale",
@@ -294,24 +295,19 @@ if (not math.isfinite(args.tip_velocity_com_fade_strength)
 if not math.isfinite(args.observation_delay) or args.observation_delay < 0:
     parser.error("--observation-delay must be finite and nonnegative")
 net_arch = args.net_arch
-if net_arch is not None and min(net_arch) < 1:
+if not net_arch or min(net_arch) < 1:
     parser.error("--net-arch widths must be positive")
 
-MODEL_PATH = "balance_ppo"
-if net_arch is not None:
-    architecture = "x".join(map(str, net_arch))
-    MODEL_PATH = f"balance_ppo_{architecture}"
-MODEL_PATH += "_" + "_".join(args.observation)
-scale_tag = format(args.com_progress_scale, ".12g").replace(".", "p").replace("-", "m")
-MODEL_PATH += f"_cps{scale_tag}"
-tip_weight_tag = format(args.tip_velocity_weight, ".12g").replace(".", "p").replace("-", "m")
-tip_scale_tag = format(args.tip_velocity_scale, ".12g").replace(".", "p").replace("-", "m")
-MODEL_PATH += f"_tvw{tip_weight_tag}_tvs{tip_scale_tag}"
-MODEL_PATH += "_tvfadecom0p05"
-com_fade_tag = format(args.tip_velocity_com_fade_strength, ".12g").replace(".", "p")
-MODEL_PATH += f"_tvcomfs{com_fade_tag}"
-if args.action_history:
-    MODEL_PATH += "_ah2"
+action_history_steps = 2 if args.action_history else 0
+MODEL_PATH = BalanceEnv.model_stem(
+    args.observation,
+    net_arch=net_arch,
+    com_progress_scale=args.com_progress_scale,
+    tip_velocity_weight=args.tip_velocity_weight,
+    tip_velocity_scale=args.tip_velocity_scale,
+    tip_velocity_com_fade_strength=args.tip_velocity_com_fade_strength,
+    action_history_steps=action_history_steps,
+)
 resume_path = MODEL_PATH + ".zip"
 TOTAL_TIMESTEPS = args.timesteps
 
@@ -325,8 +321,41 @@ env = BalanceEnv(
     tip_velocity_weight=args.tip_velocity_weight,
     tip_velocity_scale=args.tip_velocity_scale,
     tip_velocity_com_fade_strength=args.tip_velocity_com_fade_strength,
-    action_history_steps=2 if args.action_history else 0,
+    action_history_steps=action_history_steps,
 )
+
+
+def check_resume_settings(model):
+    env.check_model_observation(model)
+    saved_scale = getattr(model, "com_progress_scale", None)
+    if saved_scale is not None and not math.isclose(
+            saved_scale, env.com_progress_scale, rel_tol=0.0, abs_tol=1e-12):
+        parser.error(
+            f"Model COM progress scale {saved_scale} does not match "
+            f"--com-progress-scale {env.com_progress_scale}"
+        )
+    settings = (
+        ("observation_delay", env.observation_delay, "--observation-delay"),
+        ("tip_velocity_weight", env.tip_velocity_weight, "--tip-velocity-weight"),
+        ("tip_velocity_scale", env.tip_velocity_scale, "--tip-velocity-scale"),
+        ("tip_velocity_com_fade_strength", env.tip_velocity_com_fade_strength,
+         "--tip-velocity-com-fade-strength"),
+        ("tip_velocity_penalty_fade_distance", env.tip_velocity_penalty_fade_distance,
+         None),
+    )
+    for attribute, requested, option in settings:
+        saved = getattr(model, attribute, None)
+        if saved is not None and not math.isclose(
+                saved, requested, rel_tol=0.0, abs_tol=1e-12):
+            if option is None:
+                parser.error(
+                    f"Model {attribute} {saved} does not match the fixed "
+                    f"environment value {requested}"
+                )
+            parser.error(
+                f"Model {attribute} {saved} does not match the environment; "
+                f"specify matching {option}"
+            )
 
 # Load an existing model or create a new one
 branching = args.resume_from is not None
@@ -337,32 +366,19 @@ if branching:
     model = PPOWithPostUpdateEvaluation.load(
         str(args.resume_from), env=env, tensorboard_log="./logs/"
     )
-    env.check_model_observation(model)
-    saved_scale = getattr(model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE)
-    if not math.isclose(saved_scale, args.com_progress_scale, rel_tol=0.0, abs_tol=1e-12):
-        parser.error(
-            f"Checkpoint COM progress scale {saved_scale} does not match "
-            f"--com-progress-scale {args.com_progress_scale}"
-        )
+    check_resume_settings(model)
     reset_num_timesteps = False
 elif os.path.exists(resume_path):
     print(f"Loading existing model from {resume_path}...")
     model = PPOWithPostUpdateEvaluation.load(
         resume_path, env=env, tensorboard_log="./logs/"
     )
-    env.check_model_observation(model)
-    saved_scale = getattr(model, "com_progress_scale", BalanceEnv.DEFAULT_COM_PROGRESS_SCALE)
-    if not math.isclose(saved_scale, args.com_progress_scale, rel_tol=0.0, abs_tol=1e-12):
-        raise ValueError(
-            f"Model COM progress scale {saved_scale} does not match "
-            f"requested scale {args.com_progress_scale}"
-        )
+    check_resume_settings(model)
     reset_num_timesteps = False
 else:
     print("Creating new model...")
     policy_kwargs = {}
-    if net_arch is not None:
-        policy_kwargs["net_arch"] = net_arch
+    policy_kwargs["net_arch"] = net_arch
     model = PPOWithPostUpdateEvaluation(
         "MlpPolicy",
         env,

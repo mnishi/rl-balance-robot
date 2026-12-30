@@ -8,12 +8,14 @@ import numpy as np
 
 class BalanceEnv(gym.Env):
     DEFAULT_OBSERVATION = ("cp", "cv", "rp")
+    DEFAULT_NET_ARCH = (128, 128)
+    DEFAULT_ACTION_HISTORY_STEPS = 2
     DEFAULT_INITIAL_ROLL_RANGE = 0.034906585
     DEFAULT_INITIAL_YAW_RANGE = 0.0
     COM_OFFSET_TERMINATION_THRESHOLD = 0.05
     DEFAULT_COM_PROGRESS_SCALE = 0.051
     DEFAULT_OBSERVATION_DELAY = 0.02
-    DEFAULT_TIP_VELOCITY_WEIGHT = 0.1
+    DEFAULT_TIP_VELOCITY_WEIGHT = 0.115
     DEFAULT_TIP_VELOCITY_SCALE = 0.1
     DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH = 0.1
     LEGACY_TIP_VELOCITY_COM_FADE_STRENGTH = 0.0
@@ -35,7 +37,7 @@ class BalanceEnv(gym.Env):
         tip_velocity_com_fade_strength=DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH,
         com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
         observation_delay=DEFAULT_OBSERVATION_DELAY,
-        action_history_steps=0,
+        action_history_steps=DEFAULT_ACTION_HISTORY_STEPS,
     ):
         super().__init__()
 
@@ -185,10 +187,16 @@ class BalanceEnv(gym.Env):
 
     @classmethod
     def add_action_history_argument(cls, parser):
-        parser.add_argument(
-            "--action-history", action="store_true",
-            help="Append the last two applied normalized actions to the observation",
+        history_group = parser.add_mutually_exclusive_group()
+        history_group.add_argument(
+            "--action-history", dest="action_history", action="store_true",
+            help="Append the last two applied normalized actions to the observation (default)",
         )
+        history_group.add_argument(
+            "--no-action-history", dest="action_history", action="store_false",
+            help="Disable action history and use only the selected observation fields",
+        )
+        parser.set_defaults(action_history=True)
 
     def check_model_observation(self, model):
         model_observation = getattr(model, "observation_fields", self.DEFAULT_OBSERVATION)
@@ -205,18 +213,55 @@ class BalanceEnv(gym.Env):
             )
 
     @classmethod
-    def default_model_path(
-        cls, observation, *, com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
+    def model_stem(
+        cls, observation=DEFAULT_OBSERVATION, *, net_arch=DEFAULT_NET_ARCH,
+        com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
         tip_velocity_weight=DEFAULT_TIP_VELOCITY_WEIGHT,
         tip_velocity_scale=DEFAULT_TIP_VELOCITY_SCALE,
+        tip_velocity_com_fade_strength=DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH,
+        action_history_steps=DEFAULT_ACTION_HISTORY_STEPS,
     ):
+        format_tag = lambda value: format(value, ".12g").replace(".", "p").replace("-", "m")
+        if action_history_steps not in (0, 2):
+            raise ValueError("action_history_steps must be 0 or 2")
+        architecture = "x".join(map(str, net_arch))
+        scale_tag = format_tag(com_progress_scale)
+        velocity_weight_tag = format_tag(tip_velocity_weight)
+        velocity_scale_tag = format_tag(tip_velocity_scale)
+        fade_distance_tag = format_tag(cls.COM_OFFSET_TERMINATION_THRESHOLD)
+        fade_strength_tag = format_tag(tip_velocity_com_fade_strength)
+        stem = (f"balance_ppo_{architecture}_{'_'.join(observation)}_cps{scale_tag}"
+                f"_tvw{velocity_weight_tag}_tvs{velocity_scale_tag}"
+                f"_tvfadecom{fade_distance_tag}_tvcomfs{fade_strength_tag}")
+        if action_history_steps == 2:
+            stem += "_ah2"
+        return stem
+
+    @classmethod
+    def default_model_path(
+        cls, observation=DEFAULT_OBSERVATION, *, net_arch=DEFAULT_NET_ARCH,
+        com_progress_scale=DEFAULT_COM_PROGRESS_SCALE,
+        tip_velocity_weight=DEFAULT_TIP_VELOCITY_WEIGHT,
+        tip_velocity_scale=DEFAULT_TIP_VELOCITY_SCALE,
+        tip_velocity_com_fade_strength=DEFAULT_TIP_VELOCITY_COM_FADE_STRENGTH,
+        action_history_steps=DEFAULT_ACTION_HISTORY_STEPS,
+    ):
+        path = cls.model_stem(
+            observation,
+            net_arch=net_arch,
+            com_progress_scale=com_progress_scale,
+            tip_velocity_weight=tip_velocity_weight,
+            tip_velocity_scale=tip_velocity_scale,
+            tip_velocity_com_fade_strength=tip_velocity_com_fade_strength,
+            action_history_steps=action_history_steps,
+        ) + ".zip"
         format_tag = lambda value: format(value, ".12g").replace(".", "p").replace("-", "m")
         scale_tag = format_tag(com_progress_scale)
         velocity_weight_tag = format_tag(tip_velocity_weight)
         velocity_scale_tag = format_tag(tip_velocity_scale)
-        path = (f"balance_ppo_{'_'.join(observation)}_cps{scale_tag}"
-                f"_tvw{velocity_weight_tag}_tvs{velocity_scale_tag}.zip")
         legacy_paths = (
+            f"balance_ppo_{'_'.join(observation)}_cps{scale_tag}"
+            f"_tvw{velocity_weight_tag}_tvs{velocity_scale_tag}.zip",
             f"balance_ppo_{'_'.join(observation)}_cps{scale_tag}.zip",
             f"balance_ppo_{'_'.join(observation)}.zip",
             "balance_ppo.zip",

@@ -134,7 +134,13 @@ def main():
 
     # Load trained PPO model
     agent = PPO.load(args.model)
-    env = BalanceEnv(getattr(agent, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION))
+    env = BalanceEnv(
+        getattr(agent, "observation_fields", BalanceEnv.DEFAULT_OBSERVATION),
+        observation_delay=getattr(
+            agent, "observation_delay", BalanceEnv.DEFAULT_OBSERVATION_DELAY
+        ),
+        action_history_steps=getattr(agent, "action_history_steps", 0),
+    )
 
     # Get ball body ID
     ball_id = mujoco.mj_name2id(

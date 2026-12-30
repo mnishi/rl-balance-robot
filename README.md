@@ -25,16 +25,17 @@ The environment is implemented with Gymnasium and MuJoCo. The policy is trained 
 
 ### Observation Space
 
-The policy receives a **3-dimensional** observation vector:
+The policy receives a **5-dimensional** observation vector by default:
 
 | Quantity | Dimensions | Description |
 | --- | ---: | --- |
 | COM Y offset | 1 | Combined robot center of mass minus estimated contact point, along world Y |
 | COM Y offset velocity | 1 | Finite-difference rate of change of that offset |
 | Roll joint angle | 1 | Relative angle of the actuated roll joint, in radians |
-| **Total** | **3** | |
+| Action history (H=2) | 2 | Last two applied normalized actions (enabled by default) |
+| **Total with default settings** | **5** | |
 
-The available observation fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below. `--action-history` optionally appends the latest two applied normalized actions to the observation; the default remains off, so the default observation has three values and H=2 adds two more.
+The available state fields are configurable with `--observation`; the default is `cp cv rp`. Global robot displacement and the base's absolute orientation are not available observation fields. The selectable fields are listed in the usage section below. By default, the observation appends the last two applied normalized actions (H=2). Use `--no-action-history` for the three state fields alone.
 
 ### Action Space
 
@@ -89,7 +90,7 @@ penalty_factor = 1 - tip_velocity_com_fade_strength * (1 - com_fade)
 R_tip_velocity = tip_velocity_weight * penalty_factor * (horizontal_tip_speed / tip_velocity_scale)^2
 ```
 
-The default weight is `0.1` and the default speed scale is `0.1 m/s`. Set
+The default weight is `0.115` and the default speed scale is `0.1 m/s`. Set
 `--tip-velocity-weight` and `--tip-velocity-scale` during training to tune the
 penalty. Both values are stored with the policy, and evaluation restores them.
 The default fade strength is `0.1`. Set `--tip-velocity-com-fade-strength`
@@ -165,9 +166,19 @@ Or specify the additional training steps:
 python train.py 500000
 ```
 
-`train.py` resumes the matching model if it exists or creates a new PPO model. With the default options it saves to `balance_ppo_cp_cv_rp_cps0p051.zip`. Resuming preserves the cumulative training-step counter. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
+`train.py` resumes the matching model if it exists or creates a new PPO model. The defaults are a 128×128 network, `cp cv rp` state fields with H=2 action history, COM progress scale `0.051`, tip-velocity weight `0.115`, speed scale `0.1 m/s`, and COM fade strength `0.1`. The model is saved as `balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2.zip`; checkpoint and log folders use the same name as their prefix. Resuming preserves the cumulative training-step counter. PPO's rollout size may cause the actual number of steps to exceed the requested increment slightly.
+
+This command reproduces the default training configuration for a 50-million-step run:
+
+```bash
+python train.py 50000000 --seed 42
+```
+
+Supply `--net-arch WIDTH ...` to override the default 128 128 widths. Use `--no-action-history` to disable H=2; that creates a model name without the `_ah2` suffix.
 
 **Do not reuse an old policy without considering environment changes.** Changing the action scale from ±45° to ±80°, or changing the termination conditions, changes the learning problem even if observation and action dimensions remain the same. Keep earlier model files for comparison when starting a fresh experiment.
+
+When evaluating an older model such as one named with `tvw0p1`, pass its model path explicitly; evaluation restores its saved settings when available. When resuming training from it, pass `--resume-from` and explicitly match its tip-velocity weight, scale, fade strength, observation delay, and action-history setting. For example, use `--tip-velocity-weight 0.1`; use the default H=2 setting for an `_ah2` model or `--no-action-history` for a model without action history. Do not let the new `0.115` default silently change an older model's reward.
 
 Use `--initial-roll-range RAD` to sample the initial roll angle uniformly
 from `-RAD` to `+RAD` on each training reset. The training default is
@@ -208,7 +219,10 @@ change the evaluation seed range. This lightweight selection is for retaining
 candidates; use `rank_checkpoints.py` for the larger final comparison.
 
 `--resume-from MODEL.zip` branches from the specified PPO model or checkpoint
-and preserves its cumulative timestep count. The branch writes selected
+and preserves its cumulative timestep count. Observation fields, action
+history, COM scale, delay, and stored tip-velocity penalty settings must match;
+training stops with a setting mismatch instead of silently changing the reward.
+The branch writes selected
 checkpoints and TensorBoard events to a branch-specific run folder, and saves
 its final model to a separate branch-named ZIP in the project directory. It
 leaves the normal model ZIP unchanged. Pass matching `--observation`,
@@ -225,17 +239,18 @@ python train.py 200000 --resume-from /path/to/checkpoint.zip --net-arch 128 128 
 
 `--net-arch WIDTH [WIDTH ...]` takes one positive width per hidden layer,
 in order from input to output. The policy and value networks use the same widths.
-Omit the option to use PPO's default architecture. With standard observations,
-the prefix for `--net-arch 128 128` is `balance_ppo_128x128_cp_cv_rp_cps0p051`.
+The default is `128 128`; supplying the option overrides it. The default model
+stem with standard observations is
+`balance_ppo_128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2`.
 
 ```bash
 python train.py 26706080 --net-arch 128 128 128 --seed 42
 ```
 
-This trains a 128×128×128 policy and value network. The final model is
-`balance_ppo_128x128x128_cp_cv_rp_cps0p051.zip`, selected checkpoints use the
-`checkpoints/balance_ppo_128x128x128_cp_cv_rp_cps0p051_` prefix, and TensorBoard
-uses `logs/balance_ppo_128x128x128_cp_cv_rp_cps0p051_1/` for the first run.
+This trains a 128×128×128 policy and value network. With the other defaults,
+the final model is
+`balance_ppo_128x128x128_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2.zip`;
+checkpoint and TensorBoard names use the same prefix.
 
 To train the tapered 129×86×62 architecture with the same 34,307 parameters
 as 128×128:
@@ -244,8 +259,8 @@ as 128×128:
 python train.py 26706080 --net-arch 129 86 62 --seed 42
 ```
 
-The model, checkpoints, and TensorBoard runs use the prefix
-`balance_ppo_129x86x62_cp_cv_rp_cps0p051`.
+With the other defaults, model, checkpoint, and TensorBoard names use the
+prefix `balance_ppo_129x86x62_cp_cv_rp_cps0p051_tvw0p115_tvs0p1_tvfadecom0p05_tvcomfs0p1_ah2`.
 
 ### Choose the observations
 
